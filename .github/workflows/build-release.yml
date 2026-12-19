@@ -54,15 +54,13 @@ jobs:
           chmod +x gradlew
 
       - name: Build signed release APK
+        env:
+          ISLAMIC_KEYSTORE_PASS: ${{ secrets.ISLAMIC_KEYSTORE_PASS }}
         run: |
           set -euo pipefail
-          KEY_PASS=$(grep -Eo '[A-Za-z0-9!@#$%^&*()_+=.:-]{8,}' signing/Islamic-Launcher-Key-Password-PRIVATE.txt | head -n 1 || true)
-          if [ -z "$KEY_PASS" ]; then
-            KEY_PASS=$(tr -d '\r\n' < signing/Islamic-Launcher-Key-Password-PRIVATE.txt)
-          fi
           export ISLAMIC_LAUNCHER_KEYSTORE="$PWD/signing/Islamic-Launcher-Release-Key.p12"
-          export ISLAMIC_LAUNCHER_STORE_PASSWORD="$KEY_PASS"
-          export ISLAMIC_LAUNCHER_KEY_PASSWORD="$KEY_PASS"
+          export ISLAMIC_LAUNCHER_STORE_PASSWORD="$ISLAMIC_KEYSTORE_PASS"
+          export ISLAMIC_LAUNCHER_KEY_PASSWORD="$ISLAMIC_KEYSTORE_PASS"
           ./gradlew assembleRelease --build-cache --no-daemon
 
       - name: Verify signed APK
