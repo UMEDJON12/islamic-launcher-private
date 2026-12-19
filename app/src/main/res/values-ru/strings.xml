@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Исламский лаунчер</string>
+    <string name="center">Исламский центр</string>
+    <string name="access_description">Выполняет выбранные жесты лаунчера. Служба не читает другие экраны.</string>
+    <string name="widget_next">Следующий намаз</string>
+    <string name="widget_compact">Время намазов · компактный</string>
+    <string name="widget_strip">Время намазов · строка</string>
+    <string name="widget_detail">Время намазов · подробно</string>
+    <string name="widget_clock">Часы и намазы</string>
+    <string name="circle_search">Обвести и найти</string>
+</resources>

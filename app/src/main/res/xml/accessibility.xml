@@ -1,0 +1,4 @@
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/access_description" android:canRetrieveWindowContent="false"
+    android:accessibilityFlags="flagRequestAccessibilityButton"
+    android:accessibilityEventTypes="typeWindowStateChanged" />

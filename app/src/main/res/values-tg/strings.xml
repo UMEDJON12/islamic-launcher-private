@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Лаунчери Исломӣ</string>
+    <string name="center">Маркази исломӣ</string>
+    <string name="access_description">Амалҳои интихобшудаи лаунчерро иҷро мекунад. Экранҳои дигарро намехонад.</string>
+    <string name="widget_next">Намози навбатӣ</string>
+    <string name="widget_compact">Вақти намозҳо · мухтасар</string>
+    <string name="widget_strip">Вақти намозҳо · сатр</string>
+    <string name="widget_detail">Вақти намозҳо · муфассал</string>
+    <string name="widget_clock">Соат ва намозҳо</string>
+    <string name="circle_search">Давр кашида ҷустуҷӯ кардан</string>
+</resources>

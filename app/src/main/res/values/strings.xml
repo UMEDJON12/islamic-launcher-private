@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Islamic Launcher</string>
+    <string name="center">Islamic Center</string>
+    <string name="access_description">Performs launcher shortcuts you configure. It does not read other screens.</string>
+    <string name="widget_next">Next prayer</string>
+    <string name="widget_compact">Prayer times · compact</string>
+    <string name="widget_strip">Prayer times · row</string>
+    <string name="widget_detail">Prayer times · detailed</string>
+    <string name="widget_clock">Clock and prayers</string>
+    <string name="circle_search">Circle to Search</string>
+</resources>

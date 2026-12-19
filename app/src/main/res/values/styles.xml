@@ -1,0 +1,39 @@
+<resources>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#F5F5F5</item>
+        <item name="android:colorAccent">#116344</item>
+        <item name="android:windowBackground">#F5F5F5</item>
+        <item name="android:alertDialogTheme">@style/LightDialog</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="DarkTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:colorAccent">#91DFB7</item>
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:alertDialogTheme">@style/OpaqueDarkDialog</item>
+    </style>
+    <style name="LightDialogBase" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:navigationBarColor">#F5F5F5</item>
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+        <item name="android:colorAccent">#116344</item>
+        <item name="android:backgroundDimEnabled">true</item>
+    </style>
+    <style name="OpaqueDarkDialogBase" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:windowBackground">#1C1C1E</item>
+        <item name="android:colorBackground">#1C1C1E</item>
+        <item name="android:colorAccent">#91DFB7</item>
+        <item name="android:backgroundDimEnabled">true</item>
+    </style>
+    <style name="LightDialog" parent="@style/LightDialogBase" />
+    <style name="OpaqueDarkDialog" parent="@style/OpaqueDarkDialogBase" />
+    <style name="SearchLaunchTheme" parent="AppTheme">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+</resources>
