@@ -181,11 +181,13 @@ class LauncherNotifications : NotificationListenerService() {
         val active = runCatching { activeNotifications.orEmpty().toList() }
             .onFailure { Diagnostics.failure("Notifications", it) }.getOrDefault(emptyList())
         val dialer = runCatching { getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage }.getOrNull()
-        badges = active.filter { runCatching { eligible(it) }.onFailure { err -> Diagnostics.failure("Notifications", err) }.getOrDefault(false) }
+        val next = active.filter { runCatching { eligible(it) }.onFailure { err -> Diagnostics.failure("Notifications", err) }.getOrDefault(false) }
             .groupBy { it.packageName to it.user }
             .mapNotNull { (key, items) ->
                 runCatching { key to badgeFor(items, dialer) }.onFailure { Diagnostics.failure("Notifications", it) }.getOrNull()
             }.toMap()
+        if (badges == next) return
+        badges = next
         onChange?.invoke()
     }
 

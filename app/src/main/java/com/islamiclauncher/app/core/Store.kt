@@ -46,6 +46,12 @@ object Store {
     private val key = stringPreferencesKey("settings")
     @Volatile private var cached = JSONObject()
 
+    // In-memory consumers always read the initial values after process start.
+    @Volatile var settingsRevision = 0L
+        private set
+    private val homeWrites = java.util.concurrent.atomic.AtomicLong()
+    val homeRevision get() = homeWrites.get()
+
     fun initialize(app: Context) {
         database = Room.databaseBuilder(app, Database::class.java, "launcher.db").build()
         runtime = app.getSharedPreferences("runtime", Context.MODE_PRIVATE)
@@ -69,6 +75,7 @@ object Store {
         val data = settings.toString()
         runBlocking(Dispatchers.IO) { dataStore.edit { it[key] = data } }
         cached = JSONObject(data)
+        settingsRevision++
     }
 
     private val profiles = setOf("home", "tabs", "locations", "reminders", "widgets", "layoutProfiles")
@@ -87,10 +94,14 @@ object Store {
 
     fun write(section: String, content: JSONArray) = runBlocking(Dispatchers.IO) {
         database.sections().write(Section(section, content.toString()))
+        if (section == "home") homeWrites.incrementAndGet()
+        Unit
     }
 
     fun writeSections(vararg sections: Pair<String, JSONArray>) = runBlocking(Dispatchers.IO) {
         database.sections().writeAll(sections.map { (name, entries) -> Section(name, entries.toString()) })
+        if (sections.any { it.first == "home" }) homeWrites.incrementAndGet()
+        Unit
     }
 
     fun backup(): JSONObject = runBlocking(Dispatchers.IO) {
@@ -135,6 +146,7 @@ object Store {
         save(config)
         try {
             runBlocking(Dispatchers.IO) { database.sections().writeAll(rows) }
+            homeWrites.incrementAndGet()
         } catch (failure: Exception) {
             save(original)
             throw failure
@@ -176,9 +188,7 @@ object Store {
         layoutKeys.forEach { key -> if (configuration.has(key)) updated.put(key,configuration.get(key)) else updated.remove(key) }
         save(updated)
         try {
-            runBlocking(Dispatchers.IO) {
-                database.sections().writeAll(listOf(Section("home",home.toString()),Section("tabs",tabs.toString())))
-            }
+            writeSections("home" to home, "tabs" to tabs)
         } catch (failure: Exception) {
             save(original)
             throw failure
@@ -187,6 +197,7 @@ object Store {
 
     @Synchronized fun reset() {
         runBlocking(Dispatchers.IO) { database.sections().clear() }
+        homeWrites.incrementAndGet()
         save(JSONObject())
     }
 

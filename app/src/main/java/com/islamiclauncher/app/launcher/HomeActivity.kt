@@ -67,7 +67,9 @@ class HomeActivity : BaseActivity() {
     private lateinit var host: AppWidgetHost
     private lateinit var widgetManager: AppWidgetManager
     private var apps = emptyList<App>()
-    private var root: LinearLayout? = null
+    private var homeLayer: LinearLayout? = null
+    private var drawerLayer: FrameLayout? = null
+    private val root: View? get() = drawerLayer ?: homeLayer
     // A drag belongs to this view, not to a transient drawer tile or page.
     private var launcherMount: FrameLayout? = null
     private val drawerDropZones = java.util.WeakHashMap<View, DrawerDropZone>()
@@ -143,12 +145,15 @@ class HomeActivity : BaseActivity() {
                 }
             }
         }
-    private var settingsSnapshot = ""
+    private var settingsRevision = -1L
+    private var homeRevision = -1L
+    private var inventoryLoaded = false
+    private var displayedBadges = LauncherNotifications.badges
     private var appIndex = emptyMap<String, App>()
     private var iconPacks = emptySet<String>()
     private val a11y by lazy { getSystemService(AccessibilityManager::class.java) }
     private val exploration = AccessibilityManager.TouchExplorationStateChangeListener {
-        homePager?.isUserInputEnabled = true
+        homePager?.isUserInputEnabled = !applications
     }
     private fun screenReaderActive() = hasScreenReader()
     private val screenOff = object : BroadcastReceiver() {
@@ -191,7 +196,12 @@ class HomeActivity : BaseActivity() {
             packagesChanged(packageNames.toList(), user)
     }
 
+    private val profileChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = reload()
+    }
+
     private fun packagesChanged(names: List<String>, user: UserHandle) {
+        if (names.isEmpty()) return
         changedPackages += names.map { it to user }
         Diagnostics.event("Apps", "Package callback count=${names.size}", names.joinToString())
         reload()
@@ -215,6 +225,14 @@ class HomeActivity : BaseActivity() {
         if (restoreFolder != null) applications = folderDrawer
         pages = Store.int("pages", 1).coerceIn(1, 20)
         page = saved?.getInt("page") ?: Store.runtime.getInt("page", defaultPage())
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_MANAGED_PROFILE_ADDED)
+            addAction(Intent.ACTION_MANAGED_PROFILE_REMOVED)
+            addAction(Intent.ACTION_MANAGED_PROFILE_AVAILABLE)
+            addAction(Intent.ACTION_MANAGED_PROFILE_UNAVAILABLE)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(profileChanges, filter, Context.RECEIVER_NOT_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(profileChanges, filter)
         appsApi.registerCallback(callback)
         render()
         if (saved == null) com.islamiclauncher.app.settings_backup.OnboardingActivity.begin(this)
@@ -243,31 +261,37 @@ class HomeActivity : BaseActivity() {
         pages = Store.int("pages", 1).coerceIn(1, 20)
         if (page >= pages || page < 0 && !Store.bool("islamicPage", true)) page = defaultPage()
         val closeDrawer = restoreFolder == null && folderDialog == null && lastApp != null && applications && Store.bool("drawerClose", true)
-        if (closeDrawer) applications = false
+        val updateFrequent = lastApp != null && applications && !closeDrawer && Store.bool("frequent")
+        if (closeDrawer) showHome()
         lastApp = null
         val revision = Store.runtime.getLong("iconRevision", 0)
         val pack = Store.text("iconPack")
-        if (iconRevision != revision || currentIconPack != pack) {
+        val iconsChanged = iconRevision != revision || currentIconPack != pack
+        if (iconsChanged) {
             iconGeneration.incrementAndGet()
             icons.evictAll()
             iconRevision = revision
             currentIconPack = pack
         }
-        LauncherNotifications.onChange = { runOnUiThread { root?.invalidate(); if (Store.bool("badges")) refreshBadges() } }
+        LauncherNotifications.onChange = { runOnUiThread { refreshBadges() } }
         folderDialog?.let { dialog ->
             folderKey?.let { key -> dialog.window?.decorView?.findViewWithTag<View>(key)?.let { focusFolder(dialog, it) } }
         }
-        val snapshot = Store.settings().toString()
-        val newLayout = itemRows()
-        homePager?.isUserInputEnabled = true
-        if (root == null || closeDrawer || snapshot != settingsSnapshot) render()
-        else if (newLayout.map(JSONObject::toString) != layoutCache.map(JSONObject::toString)) applyLayout(newLayout)
-        else if (applications) drawerRefresh?.invoke()
+        if (settingsRevision != Store.settingsRevision) render()
+        else {
+            if (homeRevision != Store.homeRevision) applyLayout(itemRows())
+            if (iconsChanged && inventoryLoaded) {
+                homePages?.updatePresentation()
+                rebuildDock()
+                drawerList?.adapter?.notifyDataSetChanged()
+            }
+            if (updateFrequent) drawerRefresh?.invoke()
+        }
         handler.removeCallbacks(tick)
         handler.post(tick)
-        refreshBadges()
-        if (closeDrawer) announceNavigation(homeAnnouncement())
-        reload()
+        if (displayedBadges !== LauncherNotifications.badges) refreshBadges()
+        // BaseActivity.onResume recreates this activity when the language changes.
+        if (!inventoryLoaded && !refreshRunning && !reloadDue) reload()
     }
 
     override fun onPause() {
@@ -292,6 +316,7 @@ class HomeActivity : BaseActivity() {
         clearDrawerDragEdge()
         activeDrawerDrag = null
         pagerAnimation?.cancel()
+        unregisterReceiver(profileChanges)
         appsApi.unregisterCallback(callback)
         executor.shutdownNow()
         iconLoads.shutdownNow()
@@ -310,7 +335,7 @@ class HomeActivity : BaseActivity() {
             restoreFolder = null
             folderDialog?.dismiss()
             pickerDialog?.dismiss()
-            choosing = null
+            if (choosing != null) finishChoosing()
             showHome()
             return
         }
@@ -343,10 +368,10 @@ class HomeActivity : BaseActivity() {
         refreshRunning = true
         val affected = changedPackages.toSet()
         changedPackages.clear()
-        val candidates = itemRows().flatMap { listOf(it.optString("key")) + members(it) } + tabs().flatMap(::members)
         val started = SystemClock.elapsedRealtime()
         executor.execute {
             val inventory = runCatching {
+                val candidates = itemRows().flatMap { listOf(it.optString("key")) + members(it) } + tabs().flatMap(::members)
                 val profiles = users.userProfiles.associateBy { users.getSerialNumberForUser(it) }
                 val successful = mutableSetOf<UserHandle>()
                 val list = profiles.values.flatMap { profile ->
@@ -371,6 +396,7 @@ class HomeActivity : BaseActivity() {
                 if (isDestroyed || isFinishing) return@apply
                 inventory?.let { (list, removed, packs) ->
                     if (list.isEmpty() && apps.isNotEmpty()) return@let
+                    inventoryLoaded = list.isNotEmpty()
                     val dirty = apps.filter { (it.info.componentName.packageName to it.info.user) in affected }.map { it.key }
                     val keys = list.map { it.key }.toSet()
                     (dirty + appIndex.keys.minus(keys)).distinct().forEach(::invalidateIcon)
@@ -564,6 +590,7 @@ class HomeActivity : BaseActivity() {
     }
     private fun applyLayout(rows: List<JSONObject>) {
         val previous = layoutCache
+        homeRevision = Store.homeRevision
         layoutCache = rows
         diagnoseLayout()
         fun pagesOf(values: List<JSONObject>) = values.filter { it.optString("kind") != "dock" }
@@ -821,7 +848,10 @@ class HomeActivity : BaseActivity() {
         if (isFinishing || isDestroyed) return
         drawerDropZones.clear()
         handler.post { flushIdle() }
-        settingsSnapshot = Store.settings().toString()
+        val reopenDrawer = applications
+        detachDrawer()
+        settingsRevision = Store.settingsRevision
+        homeRevision = Store.homeRevision
         layoutCache = itemRows()
         diagnoseLayout()
         panelViews.clear()
@@ -829,16 +859,19 @@ class HomeActivity : BaseActivity() {
         homePager = null
         dockContainer = null
         pageIndicator = null
-        drawerList = null
-        drawerRefresh = null
         pagerAnimation?.cancel()
-        if (applications) { drawer(); return }
-        val content = column().apply {
+        val content = object : LinearLayout(this) {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+                !applications && super.dispatchTouchEvent(event)
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             if (!Store.bool("wallpaper", true)) setBackgroundColor(palette.background)
             else if (Store.bool("wallpaperShade")) background = android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x880d251a.toInt(), 0x220d251a, 0x880d251a.toInt()))
         }
-        root = content
+        homeLayer?.let { launcherMount?.removeView(it) }
+        homeLayer = content
         mountLauncherContent(content)
         applyWindow(content)
         val inset = pageInset()
@@ -878,6 +911,7 @@ class HomeActivity : BaseActivity() {
         }) else buildHomeControls(content)
         updatePageChrome(page,inset)
         registerPager(pager,inset)
+        if (reopenDrawer) drawer()
     }
 
     private fun buildHomeControls(content: LinearLayout) {
@@ -918,7 +952,7 @@ class HomeActivity : BaseActivity() {
                 if (changed && activeDrawerDrag != null) {
                     spokenTarget = null
                     speakDrag(pageLabel(page))
-                } else if (changed) announceNavigation(if (choosing != null) pageLabel(page) else homeAnnouncement())
+                } else if (changed && !applications) announceNavigation(if (choosing != null) pageLabel(page) else homeAnnouncement())
             }
         })
     }
@@ -1472,7 +1506,18 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun drawer() {
-        val outer = FrameLayout(this)
+        detachDrawer()
+        applications = true
+        homeLayer?.apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
+        homePager?.isUserInputEnabled = false
+        val outer = FrameLayout(this).apply {
+            // Consume touches in empty areas without creating a screen reader stop.
+            isClickable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         val color = runCatching { Color.parseColor(Store.text("drawerColor")) }.getOrDefault(palette.background)
         val effect = Store.text("drawerLegacyBackdrop","dim")
         val useBlur = if (Build.VERSION.SDK_INT >= 31) Store.bool("drawerBlur") else effect == "blur"
@@ -1491,9 +1536,9 @@ class HomeActivity : BaseActivity() {
         }
         val content = column().apply { setBackgroundColor((color and 0xffffff) or (shade shl 24)) }
         outer.addView(content,FrameLayout.LayoutParams(-1,-1))
-        root = content
+        drawerLayer = outer
         mountLauncherContent(outer)
-        applyWindow(content)
+        applyWindow(outer)
         val header = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), 0, dp(4), 0) }
         val tabsRow = row()
         val tabStrip = HorizontalScrollView(this).apply {
@@ -1683,7 +1728,6 @@ class HomeActivity : BaseActivity() {
             view.setOnDragListener { _, event -> handleDrawerDrag(view, event) }
             safeContent(view)
         }
-        mount.removeAllViews()
         mount.addView(content, FrameLayout.LayoutParams(-1, -1))
     }
 
@@ -1699,9 +1743,8 @@ class HomeActivity : BaseActivity() {
                             getSystemService(android.view.inputmethod.InputMethodManager::class.java)
                                 ?.hideSoftInputFromWindow(token, 0)
                         }
-                        if (page < 0) page = 0
-                        applications = false
-                        render()
+                        showHome(announce = false)
+                        if (page < 0) homePager?.setCurrentItem(pageInset(), false)
                     }
                 }
             }
@@ -1986,8 +2029,7 @@ class HomeActivity : BaseActivity() {
         }
         searchFocus = search
         val opening = !applications
-        applications = true
-        render()
+        drawer()
         if (opening) announceNavigation(tr("App drawer", "Меню приложений", "Рӯйхати барномаҳо"))
     }
 
@@ -2038,7 +2080,7 @@ class HomeActivity : BaseActivity() {
         }
         view.addView(iconFrame, LinearLayout.LayoutParams(iconSize, iconSize))
         bindBadge(view, iconFrame, view.contentDescription.toString(), listOf(key))
-        val labelColor = runCatching { Color.parseColor(Store.text("labelColor")) }.getOrDefault(if (!applications && Store.bool("wallpaper", true)) Color.WHITE else palette.title)
+        val labelColor = runCatching { Color.parseColor(Store.text("labelColor")) }.getOrDefault(if (item != null && Store.bool("wallpaper", true)) Color.WHITE else palette.title)
         if (item?.optString("kind") != "dock" || Store.bool("dockLabels")) view.addView(text(label, Store.int("labelSize", 13).coerceIn(10, 22).toFloat()).apply {
             setPadding(0, dp(2), 0, 0)
             gravity = Gravity.CENTER
@@ -2051,7 +2093,7 @@ class HomeActivity : BaseActivity() {
         })
         if (key == centerKey || key.startsWith("action:")) {
             image.setImageResource(actionIcon(key))
-            if (key == "action:screenSearch") image.setColorFilter(if (applications) palette.title else homeControlColor())
+            if (key == "action:screenSearch") image.setColorFilter(if (item == null) palette.title else homeControlColor())
         }
         else if (dynamic == null) loadInto(image, key)
         val direct = placementActions(key, item) + appActions(app, item, direct = true)
@@ -2127,6 +2169,10 @@ class HomeActivity : BaseActivity() {
     private fun refreshBadges() {
         if (swiping()) { badgesDue = true; return }
         badgesDue = false
+        val current = LauncherNotifications.badges
+        if (current === displayedBadges) return
+        displayedBadges = current
+        if (!Store.bool("badges")) return
         badgeTargets.keys.toList().forEach(::refreshBadge)
     }
 
@@ -2345,7 +2391,7 @@ class HomeActivity : BaseActivity() {
                 .put("page", targetPage).put("folder", true).put("name", name).put("members", JSONArray(initial))
             if (drawer) {
                 Store.write("tabs", (tabs() + folder).jsonArray())
-                render()
+                drawerRefresh?.invoke()
                 editMembers(folder) { saveGroup(it, true) }
             } else {
                 preserveMemberTargets(folder, initial)
@@ -2362,7 +2408,7 @@ class HomeActivity : BaseActivity() {
     private fun saveGroup(group: JSONObject, drawer: Boolean) {
         if (drawer) {
             Store.write("tabs", tabs().map { if (it.optString("id") == group.optString("id")) group else it }.jsonArray())
-            render()
+            drawerRefresh?.invoke()
         } else saveItems(itemRows().map { if (it.optString("id") == group.optString("id")) group else it })
         if (folderId == group.optString("id") && folderDrawer == drawer) {
             folderDialog?.takeIf { it.isShowing }?.let { displayFolder(it, group, drawer, folderKey) }
@@ -2480,7 +2526,7 @@ class HomeActivity : BaseActivity() {
             tr("Folder actions", "Действия с папкой", "Амалҳои ҷузвдон"), Color.WHITE, ::menu), LinearLayout.LayoutParams(dp(48),dp(48)))
         content.addView(header)
         val body = column().apply {
-            setPadding(0,dp(20),0,dp(16))
+            setPadding(0,dp(8),0,dp(16))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setOnClickListener { dialog.dismiss() }
         }
@@ -2505,7 +2551,7 @@ class HomeActivity : BaseActivity() {
         }
         content.addView(ScrollView(this).apply {
             addView(body)
-        }, LinearLayout.LayoutParams(-1,-2))
+        }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(12) })
         dialog.setContentView(content)
         if (!dialog.isShowing) dialog.show()
         dialog.window?.setLayout(-1,-1)
@@ -2548,7 +2594,7 @@ class HomeActivity : BaseActivity() {
             folderDialog?.dismiss()
             if (drawer) {
                 Store.write("tabs", tabs().filterNot { it.optString("id") == folder.optString("id") }.jsonArray())
-                render()
+                drawerRefresh?.invoke()
                 feedback(tr("Folder removed", "Папка удалена", "Ҷузвдон ҳазф шуд"))
             } else removeItem(folder)
         }
@@ -2652,7 +2698,7 @@ class HomeActivity : BaseActivity() {
             }
             options += tr("Delete tab", "Удалить вкладку", "Ҳазфи варақа") to {
                 Store.write("tabs", tabs().filterNot { it.optString("id") == activeTab }.jsonArray())
-                activeTab = ""; render()
+                activeTab = ""; drawerRefresh?.invoke()
             }
         }
         choose(tr("App drawer options", "Настройки меню приложений", "Танзими рӯйхати барномаҳо"), options.map { it.first }) { options[it].second() }
@@ -2826,7 +2872,7 @@ class HomeActivity : BaseActivity() {
         }
         homePages?.updatePresentation()
         rebuildDock()
-        if (applications) render()
+        if (applications) drawer()
     }
 
     private fun editAppCard(key: String) {
@@ -3518,17 +3564,42 @@ class HomeActivity : BaseActivity() {
         }
     }
 
-    private fun showHome() {
+    private fun detachDrawer() {
         applications = false
         closingDrawer = false
-        render()
+        drawerDragging = false
+        drawerLayer?.let { layer ->
+            layer.animate().cancel()
+            launcherMount?.removeView(layer)
+        }
+        drawerLayer = null
+        drawerList = null
+        drawerRefresh = null
+    }
+
+    private fun showHome(announce: Boolean = true) {
+        val wasOpen = drawerLayer != null
+        detachDrawer()
+        drawerBackground = null
+        val home = homeLayer ?: return
+        home.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        home.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        homePager?.isUserInputEnabled = true
+        if (wasOpen) applyWindow(home)
+        if (!announce) return
+        if (screenReaderActive()) pageIndicator?.post {
+            if (root === home && folderDialog == null && home.isAttachedToWindow) {
+                pageIndicator?.performAccessibilityAction(
+                    android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+            }
+        }
         announceNavigation(homeAnnouncement())
     }
 
     private fun closeDrawer() {
         if (!applications || closingDrawer) return
         closingDrawer = true
-        val content = root
+        val content = drawerLayer
         if (content == null) {
             showHome()
             return
@@ -3589,14 +3660,14 @@ class HomeActivity : BaseActivity() {
                         drawerDragging = true
                     }
                     if (drawerDragging) {
-                        root?.translationY = y.coerceAtLeast(0f) * .62f
+                        drawerLayer?.translationY = y.coerceAtLeast(0f) * .62f
                         return true
                     }
                 }
             }
             MotionEvent.ACTION_CANCEL -> if (drawerDragging) {
                 drawerDragging = false
-                root?.animate()?.translationY(0f)?.setDuration(130)?.start()
+                drawerLayer?.animate()?.translationY(0f)?.setDuration(130)?.start()
                 return true
             }
             MotionEvent.ACTION_UP -> {
@@ -3607,7 +3678,7 @@ class HomeActivity : BaseActivity() {
                 if (applications) {
                     if (drawerDragging) {
                         drawerDragging = false
-                        if (y > dp(61)) closeDrawer() else root?.animate()?.translationY(0f)?.setDuration(130)?.start()
+                        if (y > dp(61)) closeDrawer() else drawerLayer?.animate()?.translationY(0f)?.setDuration(130)?.start()
                         return true
                     }
                     if (drawerAtTop && vertical && y > 0) {
