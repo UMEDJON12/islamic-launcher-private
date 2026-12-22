@@ -371,6 +371,13 @@ class SettingsActivity : BaseActivity() {
         scale(tr("Home columns", "Столбцы рабочего стола", "Сутунҳои мизи корӣ"), "homeColumns", 4, 2..7)
         scale(tr("Home rows", "Строки рабочего стола", "Сатрҳои мизи корӣ"), "homeRows", 5, 2..10)
         scale(tr("Horizontal margin", "Горизонтальные отступы", "Фосилаи уфуқӣ"), "margin", 12, 0..32)
+        scale(tr("Clock size, %", "Размер часов, %", "Андозаи соат, %"), "clockScale", 100, 65..150)
+        choice(tr("Screen reader placement", "Размещение со скринридером", "Ҷойгиркунӣ бо экранхон"), "readerPlacement", listOf(
+            "drag" to tr("Drag with spoken feedback", "Перетаскивание с озвучиванием", "Кашидан бо овоздиҳӣ"),
+            "focus" to tr("Choose a cell by focus", "Выбор ячейки по фокусу", "Интихоби хона бо фокус")), "drag")
+        setting(tr("Turn off the screen by double-tapping empty space",
+            "Выключать экран двойным нажатием по пустому месту",
+            "Бо ду бор ламс кардани ҷойи холӣ экранро хомӯш кардан"), "doubleTapEmptyLock", false)
         setting(tr("Lock layout", "Заблокировать разметку", "Қулфи тарҳ"), "homeLocked")
         setting(tr("Add newly installed apps to home", "Добавлять значки новых приложений на рабочий стол",
             "Иловаи барномаҳои нав ба мизи корӣ"), "autoAddApps")
@@ -386,7 +393,7 @@ class SettingsActivity : BaseActivity() {
             "both" to tr("Hide both bars", "Скрыть обе панели", "Пинҳон кардани ҳар ду лавҳа")), "")
         choice(tr("Page transition", "Эффект перехода", "Гузариши саҳифа"), "effect", listOf(
             "none" to tr("None", "Нет", "Ҳеҷ"), "fade" to tr("Fade", "Затухание", "Пажмурдан"),
-            "slide" to tr("Slide", "Сдвиг", "Лағжиш"), "scale" to tr("Scale","Масштаб","Миқёс")), "fade")
+            "slide" to tr("Slide", "Сдвиг", "Лағжиш"), "scale" to tr("Scale","Масштаб","Миқёс")), "slide")
         choice(tr("Transition speed","Скорость перелистывания","Суръати гузариши саҳифа"),"pageSpeed",listOf(
             "slow" to tr("Slow","Медленная","Оҳиста"),"normal" to tr("Normal","Обычная","Одӣ"),
             "fast" to tr("Fast","Быстрая","Тез"),"custom" to tr("Custom duration","Своя длительность","Давомнокии фармоишӣ")),"custom")
@@ -523,14 +530,14 @@ class SettingsActivity : BaseActivity() {
             "light" to tr("Light", "Светлая", "Равшан"), "dark" to tr("Dark", "Тёмная", "Тира")), "system") { recreate() }
         setting(tr("Accent from wallpaper", "Акцент из обоев", "Ранги асосӣ аз замина"), "wallpaperColor")
         color(tr("Accent color", "Цвет акцента", "Ранги асосӣ"), "accent", "")
-        scale(tr("Icon size", "Размер значков", "Андозаи нишонаҳо"), "iconSize", 44, 24..68)
+        scale(tr("Icon size", "Размер значков", "Андозаи нишонаҳо"), "iconSize", 54, 24..68)
         scale(tr("Label size", "Размер подписей", "Андозаи номҳо"), "labelSize", 13, 10..22)
         scale(tr("Label lines", "Строки подписей", "Сатрҳои ном"), "labelLines", 1, 1..2)
         color(tr("Label color", "Цвет подписей", "Ранги номҳо"), "labelColor", "")
         setting(tr("Label shadow", "Тень подписей", "Сояи номҳо"), "labelShadow", true)
         color(tr("Icon background", "Фон значков", "Заминаи нишонаҳо"), "iconBack", "#E2F2E8")
         setting(tr("Shape and tint legacy icons","Оформлять неадаптивные значки","Ороиши нишонаҳои ғайримутобиқ"),"styleLegacyIcons",true)
-        setting(tr("Live clock and calendar icons","Динамические значки часов и календаря","Нишонаҳои зиндаи соат ва тақвим"),"dynamicIcons",true)
+        setting(tr("Live clock and calendar icons","Динамические значки часов и календаря","Нишонаҳои зиндаи соат ва тақвим"),"dynamicIcons",false)
         choice(tr("Icon shape", "Форма значка", "Шакли нишона"), "iconShape", listOf(
             "default" to tr("Default", "Стандартная", "Пешфарз"), "circle" to tr("Circle", "Круг", "Доира"),
              "square" to tr("Square", "Квадрат", "Мураббаъ"), "rounded" to tr("Rounded square", "Скруглённый квадрат", "Мураббаъи гирд"),

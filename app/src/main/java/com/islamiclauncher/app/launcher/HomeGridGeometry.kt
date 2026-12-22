@@ -16,6 +16,12 @@ internal class HomeGridGeometry(
 
     data class Bounds(val left: Int, val top: Int, val right: Int, val bottom: Int)
 
+    // Invert the same integer divisions used by bounds, including odd screen widths.
+    fun cellAt(x: Int, y: Int): PocoLayout.Cell? {
+        if (x !in 0 until width || y !in 0 until height) return null
+        return PocoLayout.Cell(((y + 1) * rows - 1) / height, ((x + 1) * columns - 1) / width)
+    }
+
     fun bounds(cell: PocoLayout.Cell): Bounds {
         val left = width * cell.col / columns
         val right = width * (cell.col + cell.width) / columns
