@@ -76,7 +76,7 @@ object Store {
         "pages","defaultPage","homeColumns","homeRows","margin","homeLocked","keepPage","rotate","wallpaper","wallpaperScroll","wallpaperShade",
         "darkBars","immersion","effect","animation","pageSpeed","launchAnimation","fullWidgets","clockScale","readerPlacement","doubleTapEmptyLock","folderTitles","folderCorner",
         "homeSearch","screenSearchBar","islamicPage","panel","panelPrayer","panelDate","panelHijri","panelClock","panelWeather","panelCalendar","panelAction",
-        "widgetActionsButton","widgetResizeMode","dockColumns","dock","dockRows","dockPages","dockHeight","dockCorner","dockOpacity","dockColor","dockShadow","dockIndicator","dockSearch","dockDrawer",
+        "widgetActionsButton","widgetResizeMode","dockColumns","dock","dockLabels","dockRows","dockPages","dockHeight","dockCorner","dockOpacity","dockColor","dockShadow","dockIndicator","dockSearch","dockDrawer",
         "drawerColumns","drawerOpacity","drawerColor","drawerRemember","drawerClose","hideTabbed","frequent","frequentDivider","searchHidden","hideIconPacks",
         "drawerBlur","drawerLegacyBackdrop","drawerOverscroll","autoAddApps","iconSize","labelSize","labelLines","labelColor","labelShadow",
         "iconBack","iconShape","iconPack","styleLegacyIcons","dynamicIcons","badges","badgeNumber","badgeColor","badgePosition","badgeLeft","badgeSize"

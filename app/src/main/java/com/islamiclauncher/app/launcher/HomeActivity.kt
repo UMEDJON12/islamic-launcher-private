@@ -71,6 +71,7 @@ class HomeActivity : BaseActivity() {
     // A drag belongs to this view, not to a transient drawer tile or page.
     private var launcherMount: FrameLayout? = null
     private val drawerDropZones = java.util.WeakHashMap<View, DrawerDropZone>()
+    private var hiddenSource: View? = null
     private var activeDrawerDrag: DrawerDrag? = null
     private var drawerDragEdge = 0
     private var scrollDirection = 0
@@ -213,7 +214,7 @@ class HomeActivity : BaseActivity() {
         folderKey = saved?.getString("folderKey")
         if (restoreFolder != null) applications = folderDrawer
         pages = Store.int("pages", 1).coerceIn(1, 20)
-        page = saved?.getInt("page") ?: if (Store.bool("keepPage")) Store.runtime.getInt("page", 0) else defaultPage()
+        page = saved?.getInt("page") ?: Store.runtime.getInt("page", defaultPage())
         appsApi.registerCallback(callback)
         render()
         if (saved == null) com.islamiclauncher.app.settings_backup.OnboardingActivity.begin(this)
@@ -226,7 +227,10 @@ class HomeActivity : BaseActivity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
     }
+    private var leftHome = false
+
     override fun onStop() {
+        leftHome = true
         a11y.removeTouchExplorationStateChangeListener(exploration)
         unregisterReceiver(screenOff)
         host.stopListening()
@@ -235,6 +239,7 @@ class HomeActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
+        leftHome = false
         pages = Store.int("pages", 1).coerceIn(1, 20)
         if (page >= pages || page < 0 && !Store.bool("islamicPage", true)) page = defaultPage()
         val closeDrawer = restoreFolder == null && folderDialog == null && lastApp != null && applications && Store.bool("drawerClose", true)
@@ -300,6 +305,7 @@ class HomeActivity : BaseActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (leftHome || lastApp != null) return
         if (folderDialog != null || restoreFolder != null || pickerDialog != null || choosing != null) {
             restoreFolder = null
             folderDialog?.dismiss()
@@ -1135,7 +1141,30 @@ class HomeActivity : BaseActivity() {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             if (childCount > 0 && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
                 val space = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(1)
-                val side = minOf(dp(Store.int("iconSize",54).coerceIn(24,68)), space)
+                var side = minOf(dp(Store.int("iconSize",54).coerceIn(24,68)), space)
+                if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
+                    val room = MeasureSpec.getSize(heightMeasureSpec)
+                    val pad = ((room - side) / 12).coerceIn(0, dp(3))
+                    setPadding(paddingLeft, pad, paddingRight, pad)
+                    val label = getChildAt(1) as? TextView
+                    if (label != null) {
+                        val exact = MeasureSpec.makeMeasureSpec(space, MeasureSpec.EXACTLY)
+                        val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                        label.maxLines = Store.int("labelLines",1).coerceIn(1,2)
+                        label.textSize = Store.int("labelSize",13).coerceIn(10,22).toFloat()
+                        label.measure(exact, free)
+                        if (label.measuredHeight > room / 2) {
+                            label.maxLines = 1
+                            label.measure(exact, free)
+                            if (label.measuredHeight > room / 2) {
+                                label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                                    (label.textSize * room * .45f / label.measuredHeight).coerceAtLeast(1f))
+                                label.measure(exact, free)
+                            }
+                        }
+                    }
+                    side = minOf(side, (room - 2 * pad - (label?.measuredHeight ?: 0)).coerceAtLeast(1))
+                }
                 getChildAt(0).layoutParams.apply { width = side; height = side }
             }
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -1149,7 +1178,7 @@ class HomeActivity : BaseActivity() {
     ) : FrameLayout(this@HomeActivity) {
         private val cells = mutableListOf<PocoLayout.Cell>()
         private lateinit var geometry: HomeGridGeometry
-        private val rowMinimum = tileHeight()
+
 
         fun addCell(view: View, cell: PocoLayout.Cell) {
             cells += cell
@@ -1165,23 +1194,25 @@ class HomeActivity : BaseActivity() {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val width = MeasureSpec.getSize(widthMeasureSpec)
             val gap = dp(2)
-            var minimum = rowMinimum
-            cells.forEachIndexed { index, cell ->
-                val child = getChildAt(index)
-                if (child is LinearLayout) {
-                    child.measure(MeasureSpec.makeMeasureSpec((width * cell.width / columns - 2 * gap).coerceAtLeast(1), MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-                    minimum = maxOf(minimum, (child.measuredHeight + cell.height - 1) / cell.height)
-                }
-                minimum = maxOf(minimum, (child.minimumHeight + cell.height - 1) / cell.height)
-            }
-            geometry = HomeGridGeometry(width, availableHeight(), columns, rows, minimum + 2 * gap, gap, gap)
+            geometry = HomeGridGeometry(width, availableHeight(), columns, rows, gap, gap)
             cells.forEachIndexed { index, cell ->
                 val bounds = geometry.bounds(cell)
-                getChildAt(index).measure(
-                    MeasureSpec.makeMeasureSpec(bounds.right - bounds.left, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(bounds.bottom - bounds.top, MeasureSpec.EXACTLY)
-                )
+                val child = getChildAt(index)
+                val w = bounds.right - bounds.left
+                val h = bounds.bottom - bounds.top
+                var natural = h
+                if (child is WidgetFrame) natural = maxOf(h, child.minimumHeight)
+                if (child is LinearLayout && child !is TileColumn) {
+                    child.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+                    natural = maxOf(h, child.measuredHeight)
+                }
+                // Keep the provider's minimum layout size and fit the whole view into its span.
+                val scale = if (h in 1 until natural) h.toFloat() / natural else 1f
+                child.scaleX = scale
+                child.scaleY = scale
+                child.measure(MeasureSpec.makeMeasureSpec((w / scale).toInt(), MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(natural, MeasureSpec.EXACTLY))
             }
             setMeasuredDimension(width, geometry.height)
         }
@@ -1189,7 +1220,10 @@ class HomeActivity : BaseActivity() {
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
             cells.forEachIndexed { index, cell ->
                 val bounds = geometry.bounds(cell)
-                getChildAt(index).layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                val child = getChildAt(index)
+                val x = (bounds.left + bounds.right - child.measuredWidth) / 2
+                val y = (bounds.top + bounds.bottom - child.measuredHeight) / 2
+                child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)
             }
         }
     }
@@ -1285,7 +1319,10 @@ class HomeActivity : BaseActivity() {
         val columns = dockColumns()
         val noRows = Store.int("dockRows", 1).coerceIn(1, 2)
         val positions = CellMap(items,noRows,columns)
-        val height = maxOf(tileHeight(), dp(Store.int("dockHeight", 74).coerceIn(60, 120)))
+        val configured = dp(Store.int("dockHeight", 74).coerceIn(60, 120))
+        val compact = dp(Store.int("iconSize",54).coerceIn(24,68) + 6)
+        val ideal = tileHeight()
+        val height = maxOf(ideal, configured) - if (Store.bool("dockLabels")) 0 else ideal - compact
         repeat(noRows) { line ->
             val row = row()
             repeat(columns) { column ->
@@ -1716,6 +1753,8 @@ class HomeActivity : BaseActivity() {
                 return place(source, zone)
             }
             DragEvent.ACTION_DRAG_ENDED -> {
+                hiddenSource?.alpha = 1f
+                hiddenSource = null
                 clearDrawerDragEdge()
                 activeDrawerDrag = null
                 spokenTarget = null
@@ -2000,7 +2039,7 @@ class HomeActivity : BaseActivity() {
         view.addView(iconFrame, LinearLayout.LayoutParams(iconSize, iconSize))
         bindBadge(view, iconFrame, view.contentDescription.toString(), listOf(key))
         val labelColor = runCatching { Color.parseColor(Store.text("labelColor")) }.getOrDefault(if (!applications && Store.bool("wallpaper", true)) Color.WHITE else palette.title)
-        view.addView(text(label, Store.int("labelSize", 13).coerceIn(10, 22).toFloat()).apply {
+        if (item?.optString("kind") != "dock" || Store.bool("dockLabels")) view.addView(text(label, Store.int("labelSize", 13).coerceIn(10, 22).toFloat()).apply {
             setPadding(0, dp(2), 0, 0)
             gravity = Gravity.CENTER
             maxLines = Store.int("labelLines", 1).coerceIn(1, 2)
@@ -2325,6 +2364,9 @@ class HomeActivity : BaseActivity() {
             Store.write("tabs", tabs().map { if (it.optString("id") == group.optString("id")) group else it }.jsonArray())
             render()
         } else saveItems(itemRows().map { if (it.optString("id") == group.optString("id")) group else it })
+        if (folderId == group.optString("id") && folderDrawer == drawer) {
+            folderDialog?.takeIf { it.isShowing }?.let { displayFolder(it, group, drawer, folderKey) }
+        }
     }
 
     private fun bottomCard(title: String, populate: (LinearLayout, Dialog) -> Unit) {
@@ -2379,7 +2421,6 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun openFolder(folder: JSONObject, drawer: Boolean, resumeKey: String? = null) {
-        val name = folder.optString("name").ifBlank { tr("Folder", "Папка", "Ҷузвдон") }
         folderDialog?.dismiss()
         val dialog = fullScreenDialog()
         folderDialog = dialog
@@ -2393,9 +2434,28 @@ class HomeActivity : BaseActivity() {
                 folderKey = null
             }
         }
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
+            addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            navigationBarColor = Color.BLACK
+            statusBarColor = Color.BLACK
+            if (Build.VERSION.SDK_INT >= 29) isNavigationBarContrastEnforced = false
+            if (Build.VERSION.SDK_INT >= 30) setDecorFitsSystemWindows(false)
+        }
+        displayFolder(dialog, folder, drawer, resumeKey)
+    }
+
+    private fun displayFolder(dialog: Dialog, folder: JSONObject, drawer: Boolean, resumeKey: String?) {
+        val name = folder.optString("name").ifBlank { tr("Folder", "Папка", "Ҷузвдон") }
         val content = column().apply {
-            setBackgroundColor(0xc00b111b.toInt())
-            setPadding(dp(18), dp(44), dp(18), dp(24))
+            setBackgroundColor(Color.BLACK)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(24), dp(36), dp(24), dp(20))
+            if (Build.VERSION.SDK_INT >= 30) setOnApplyWindowInsetsListener { v, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(dp(24) + bars.left, dp(36) + bars.top, dp(24) + bars.right, dp(20) + bars.bottom)
+                insets
+            }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setOnClickListener { dialog.dismiss() }
         }
@@ -2403,7 +2463,6 @@ class HomeActivity : BaseActivity() {
         val options = folderActions(folder, drawer, direct = false)
         fun menu() {
             if (options.isEmpty()) return
-            dialog.dismiss()
             folderMenu(folder, drawer)
         }
         val title = text(name, 29f, true).apply {
@@ -2413,7 +2472,7 @@ class HomeActivity : BaseActivity() {
             isFocusable = true
             if (options.isNotEmpty()) {
                 setOnLongClickListener { menu(); true }
-                customActions(this, options.map { (caption, action) -> caption to { dialog.dismiss(); action() } })
+                customActions(this, options)
             }
         }
         header.addView(title, LinearLayout.LayoutParams(0,-2,1f))
@@ -2445,12 +2504,12 @@ class HomeActivity : BaseActivity() {
             body.addView(line)
         }
         content.addView(ScrollView(this).apply {
-            isFillViewport = true
             addView(body)
-        }, LinearLayout.LayoutParams(-1,0,1f))
+        }, LinearLayout.LayoutParams(-1,-2))
         dialog.setContentView(content)
-        dialog.show()
+        if (!dialog.isShowing) dialog.show()
         dialog.window?.setLayout(-1,-1)
+        content.requestApplyInsets()
         focusFolder(dialog, initial)
     }
 
@@ -2477,12 +2536,16 @@ class HomeActivity : BaseActivity() {
             saveGroup(JSONObject(folder.toString()).put("members", JSONArray(names)), drawer)
         }
         if (!drawer) {
-            options += tr("Move folder", "Переместить папку", "Кӯчондани ҷузвдон") to { pickPage(folder) }
+            options += tr("Move folder", "Переместить папку", "Кӯчондани ҷузвдон") to {
+                folderDialog?.dismiss()
+                pickPage(folder)
+            }
             if (!direct) options += tr("Toggle cover mode", "Переключить режим обложки", "Иваз кардани ҳолати ҷилд") to {
                 saveGroup(JSONObject(folder.toString()).put("cover", !folder.optBoolean("cover")), false)
             }
         }
         options += tr("Remove folder", "Удалить папку", "Ҳазфи ҷузвдон") to {
+            folderDialog?.dismiss()
             if (drawer) {
                 Store.write("tabs", tabs().filterNot { it.optString("id") == folder.optString("id") }.jsonArray())
                 render()
@@ -2517,11 +2580,21 @@ class HomeActivity : BaseActivity() {
             icon.addView(coverImage, FrameLayout.LayoutParams(-1,-1))
         } else {
             val side = if (entries.size > 4 && size >= dp(48)) 3 else 2
-            val inset = (size * .085f).toInt()
+            val rounding = Store.int("folderCorner",36).coerceIn(0,36) / 36f
+            val shape = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xff202632.toInt())
+                setStroke(dp(1), 0x77ffffff)
+            }
             val grid = column().apply {
-                setPadding(inset,inset,inset,inset)
-                background = card(if (drawer && !dark) 0x240f2847 else 0x45ffffff,
-                    Store.int("folderCorner",32).coerceIn(0,36) * 2 / 5)
+                background = shape
+                clipToOutline = true
+                addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
+                    val diameter = minOf(r - l, b - t)
+                    shape.cornerRadius = diameter * rounding / 2f
+                    val inset = (diameter * (.06f + .085f * rounding)).toInt()
+                    v.setPadding(inset, inset, inset, inset)
+                    v.invalidateOutline()
+                }
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             }
             repeat(side) { r ->
@@ -2933,7 +3006,13 @@ class HomeActivity : BaseActivity() {
                         dragReader = readerOwnsGesture
                         contentDrag = true
                         val started = owner.startDragAndDrop(ClipData.newPlainText("launcher", ""), View.DragShadowBuilder(touched), source, 0)
-                        if (started) touched.cancelLongPress() else {
+                        if (started) {
+                            touched.cancelLongPress()
+                            if (source.id != null) {
+                                hiddenSource = touched
+                                touched.alpha = 0f
+                            }
+                        } else {
                             activeDrawerDrag = null
                             contentDrag = false
                             dragReader = false

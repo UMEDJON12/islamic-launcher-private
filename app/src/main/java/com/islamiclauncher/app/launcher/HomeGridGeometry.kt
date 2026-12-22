@@ -7,12 +7,11 @@ internal class HomeGridGeometry(
     availableHeight: Int,
     private val columns: Int,
     private val rows: Int,
-    minimumRowHeight: Int,
     private val horizontalGap: Int,
     private val verticalGap: Int
 ) {
     private val width = width.coerceAtLeast(0)
-    val height = maxOf(availableHeight, minimumRowHeight * rows)
+    val height = availableHeight.coerceAtLeast(0)
 
     data class Bounds(val left: Int, val top: Int, val right: Int, val bottom: Int)
 

@@ -401,7 +401,7 @@ class SettingsActivity : BaseActivity() {
         setting(tr("Animate app launches", "Анимация запуска приложений", "Аниматсияи оғози барномаҳо"), "launchAnimation")
         setting(tr("Full-width widget content", "Виджеты без внутренних отступов", "Виҷет бе фосилаҳои дохилӣ"), "fullWidgets")
         setting(tr("Show folder names", "Показывать названия папок", "Намоиши номи ҷузвдонҳо"), "folderTitles", true)
-        scale(tr("Folder corner radius", "Скругление папок", "Гирдии ҷузвдонҳо"), "folderCorner", 32, 0..36)
+        scale(tr("Folder corner radius", "Скругление папок", "Гирдии ҷузвдонҳо"), "folderCorner", 36, 0..36)
         setting(tr("Search on home screen", "Поиск на рабочем столе", "Ҷустуҷӯ дар мизи корӣ"), "homeSearch")
         heading(tr("Islamic panel", "Исламская панель", "Лавҳаи исломӣ"))
         setting(tr("Show panel", "Показывать панель", "Намоиши лавҳа"), "panel", true)
@@ -466,6 +466,7 @@ class SettingsActivity : BaseActivity() {
 
     private fun dock(body: LinearLayout) = with(body) {
         setting(tr("Show dock", "Показывать док-бар", "Намоиши лавҳаи поён"), "dock", true)
+        setting(tr("Show labels in dock", "Показывать подписи в док-баре", "Намоиши номҳо дар лавҳаи поён"), "dockLabels", false)
         scale(tr("Rows", "Строки", "Сатрҳо"), "dockRows", 1, 1..2)
         scale(tr("Pages", "Страницы", "Саҳифаҳо"), "dockPages", 1, 1..5)
         scale(tr("Row height", "Высота строки", "Баландии сатр"), "dockHeight", 74, 60..120)

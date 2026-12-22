@@ -8,13 +8,13 @@ import java.net.URL
 
 class HomePlacementTest {
     @Test fun coordinatesMatchOddPixelBoundariesAndBottomRow() {
-        val g = HomeGridGeometry(1003,1700,7,10,192,4,4)
+        val g = HomeGridGeometry(1003,1700,7,10,4,4)
         for (r in 0..9) for (c in 0..6) {
             val cell = Cell(r,c)
             val b = g.bounds(cell)
             assertEquals(cell,g.cellAt(b.left-4,b.top-4))
             assertEquals(cell,g.cellAt(b.right+3,b.bottom+3))
-            assertTrue(b.bottom - b.top >= 184)
+            assertEquals(162, b.bottom - b.top)
         }
         assertNull(g.cellAt(1003,0))
         assertNull(g.cellAt(-1,0))
