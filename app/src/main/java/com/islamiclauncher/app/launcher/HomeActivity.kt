@@ -817,11 +817,21 @@ class HomeActivity : BaseActivity() {
         }
     }
 
-    private inner class HomePage(val scroll: ScrollView) : RecyclerView.ViewHolder(scroll)
+    private inner class HomeScroll : ScrollView(this@HomeActivity) {
+        var viewportHeight = 0
+            private set
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            viewportHeight = MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+
+    private inner class HomePage(val scroll: HomeScroll) : RecyclerView.ViewHolder(scroll)
     private inner class HomePages(private val count: Int, private val inset: Int) : RecyclerView.Adapter<HomePage>() {
         override fun getItemCount() = count+inset
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = HomePage(ScrollView(this@HomeActivity).apply {
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = HomePage(HomeScroll().apply {
             layoutParams = RecyclerView.LayoutParams(-1,-1)
             isFillViewport = true
             clipToPadding = false
@@ -863,7 +873,7 @@ class HomeActivity : BaseActivity() {
                     val search = compactButton(searchName()) { openDrawer(true) }.apply { setTextColor(homeControlColor()) }
                     body.addView(searchCapsule(search, homeControlColor()))
                 }
-                homeGrid(body,logicalPage)
+                homeGrid(body, scroll, logicalPage)
             }
             scroll.addView(body)
             scroll.post { if (scroll.isAttachedToWindow) refreshPanel() }
@@ -962,52 +972,85 @@ class HomeActivity : BaseActivity() {
         views.forEach { if (it.text.toString() != label) it.text = label }
     }
 
-    private fun homeGrid(body: LinearLayout, targetPage: Int) {
+    private inner class PositionedHomeGrid(
+        private val columns: Int,
+        private val rows: Int,
+        private val availableHeight: () -> Int
+    ) : FrameLayout(this@HomeActivity) {
+        private val cells = mutableListOf<PocoLayout.Cell>()
+        private lateinit var geometry: HomeGridGeometry
+
+        fun addCell(view: View, cell: PocoLayout.Cell) {
+            cells += cell
+            addView(view)
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val width = MeasureSpec.getSize(widthMeasureSpec)
+            geometry = HomeGridGeometry(width, availableHeight(), columns, rows, dp(56), dp(2), dp(1))
+            cells.forEachIndexed { index, cell ->
+                val bounds = geometry.bounds(cell)
+                getChildAt(index).measure(
+                    MeasureSpec.makeMeasureSpec(bounds.right - bounds.left, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(bounds.bottom - bounds.top, MeasureSpec.EXACTLY)
+                )
+            }
+            setMeasuredDimension(width, geometry.height)
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            cells.forEachIndexed { index, cell ->
+                val bounds = geometry.bounds(cell)
+                getChildAt(index).layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+            }
+        }
+    }
+
+    private fun homeGrid(body: LinearLayout, scroll: HomeScroll, targetPage: Int) {
         val columns = Store.int("homeColumns", 4).coerceIn(2, 7)
         val rows = Store.int("homeRows", 5).coerceIn(2, 10)
-        val grid = GridLayout(this).apply { columnCount = columns; alignmentMode = GridLayout.ALIGN_BOUNDS }
         val items = layoutCache.filter { it.optInt("page") == targetPage && it.optString("kind") != "dock" }
-        val positioned = items.any { it.has("row") && it.has("col") }
-        val positions = if (positioned) PocoLayout.positions(items, rows, columns) else emptyMap()
-        val tileHeight = dp(Store.int("iconSize", 44).coerceIn(24, 68) + 38)
-        if (positioned) grid.rowCount = rows
-        fun addCell(item: JSONObject, cell: PocoLayout.Cell?) {
-            val kind = item.optString("kind")
-            val height = cell?.height ?: if (kind == "widget") item.optInt("height", 2).coerceIn(1, 5) else 1
-            val span = cell?.width ?: if (kind == "widget") item.optInt("width", columns).coerceIn(1, columns) else 1
-            val view = when (kind) {
-                "widget" -> hosted(item, span, height)
+
+        fun itemView(item: JSONObject, width: Int, height: Int): View {
+            val view = when (item.optString("kind")) {
+                "widget" -> hosted(item, width, height)
                 "folder" -> folderTile(item)
                 else -> tile(item.optString("key"), item)
             }
-            grid.addView(view, GridLayout.LayoutParams().apply {
-                width = 0
-                this.height = tileHeight * height + if (cell == null) 0 else dp(1) * 2 * (height - 1)
-                columnSpec = GridLayout.spec(cell?.col ?: GridLayout.UNDEFINED, span, span.toFloat())
-                rowSpec = GridLayout.spec(cell?.row ?: GridLayout.UNDEFINED, height)
-                setGravity(Gravity.FILL)
-                setMargins(dp(2), dp(1), dp(2), dp(1))
-            })
             if (!locked()) {
                 setDragTarget(view, item)
                 drawerDropZones[view] = DrawerDropZone(targetPage, item = item)
             }
+            return view
         }
-        if (positioned) {
-            val starts = positions.entries.associateBy { (_, cell) -> cell.row * columns + cell.col }
-            val occupied = positions.values.flatMap { it.indices(columns) }.toSet()
-            for (index in 0 until rows * columns) {
-                val entry = starts[index]
-                if (entry != null) addCell(items[entry.key], entry.value)
-                else if (index !in occupied) grid.addView(View(this).apply {
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, GridLayout.LayoutParams(GridLayout.spec(index / columns), GridLayout.spec(index % columns, 1, 1f)).apply {
+
+        val grid = if (items.any { it.has("row") && it.has("col") }) {
+            val preceding = (0 until body.childCount).map(body::getChildAt)
+            PositionedHomeGrid(columns, rows) {
+                scroll.viewportHeight - body.paddingTop - body.paddingBottom - preceding.sumOf { it.measuredHeight }
+            }.apply {
+                PocoLayout.positions(items, rows, columns).entries
+                    .sortedBy { (_, cell) -> cell.row * columns + cell.col }
+                    .forEach { (index, cell) -> addCell(itemView(items[index], cell.width, cell.height), cell) }
+            }
+        } else GridLayout(this).apply {
+            columnCount = columns
+            alignmentMode = GridLayout.ALIGN_BOUNDS
+            val tileHeight = dp(Store.int("iconSize", 44).coerceIn(24, 68) + 38)
+            items.take(columns * rows).forEach { item ->
+                val widget = item.optString("kind") == "widget"
+                val span = if (widget) item.optInt("width", columns).coerceIn(1, columns) else 1
+                val cellRows = if (widget) item.optInt("height", 2).coerceIn(1, 5) else 1
+                addView(itemView(item, span, cellRows), GridLayout.LayoutParams().apply {
                     width = 0
-                    height = tileHeight
+                    height = tileHeight * cellRows
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, span, span.toFloat())
+                    rowSpec = GridLayout.spec(GridLayout.UNDEFINED, cellRows)
+                    setGravity(Gravity.FILL)
                     setMargins(dp(2), dp(1), dp(2), dp(1))
                 })
             }
-        } else items.take(columns * rows).forEach { addCell(it, null) }
+        }
         if (!locked()) drawerDropZones[body] = DrawerDropZone(targetPage)
         body.addView(grid, LinearLayout.LayoutParams(-1, -2))
         body.setOnLongClickListener { homeMenu(); true }
@@ -2568,8 +2611,36 @@ class HomeActivity : BaseActivity() {
                 runCatching { startActivityForResult(bind, 90) }.onFailure { Diagnostics.failure("Widget", it); discardWidget() }
             }
         }
-        if (previous != null) bind(previous)
-        else choose(tr("Choose widget", "Выбрать виджет", "Интихоби виҷет"), ids.map { it.loadLabel(packageManager) }) { bind(ids[it]) }
+        if (previous != null) {
+            bind(previous)
+            return
+        }
+        val title = tr("Choose widget", "Выбрать виджет", "Интихоби виҷет")
+        if (item?.has("row") != true || !item.has("col")) {
+            choose(title, ids.map { it.loadLabel(packageManager) }) { bind(ids[it]) }
+            return
+        }
+        fun name(info: AppWidgetProviderInfo): String {
+            val packageName = info.provider.packageName
+            val app = runCatching {
+                packageManager.getApplicationLabel(packageManager.getApplicationInfo(packageName, 0)).toString()
+            }.getOrDefault(packageName)
+            val label = info.loadLabel(packageManager)
+            val size = if (Build.VERSION.SDK_INT >= 31 && info.targetCellWidth > 0 && info.targetCellHeight > 0)
+                " (${info.targetCellWidth} × ${info.targetCellHeight})" else ""
+            return (if (app == label) app else "$app — $label") + size
+        }
+        fun allProviders() = choose(title, ids.map(::name)) { bind(ids[it]) }
+        val requestedPackage = when (item.optString("label")) {
+            "Samsung Music" -> "com.sec.android.app.music"
+            "Часы и дата" -> "com.android.deskclock"
+            else -> ""
+        }
+        val matching = ids.filter { it.provider.packageName == requestedPackage }
+        if (matching.isEmpty()) allProviders()
+        else choose(title, matching.map(::name) + tr("All widgets", "Все виджеты", "Ҳамаи виҷетҳо")) { index ->
+            if (index == matching.size) allProviders() else bind(matching[index])
+        }
     }
 
     private fun configureWidget() {
@@ -2624,13 +2695,40 @@ class HomeActivity : BaseActivity() {
 
     private val widgetViews = mutableMapOf<Int, WeakReference<AppWidgetHostView>>()
 
-    @Suppress("DEPRECATION")
     private fun resizeHost(widget: AppWidgetHostView, width: Int, height: Int) {
         val area = resources.configuration.screenWidthDp - Store.int("margin", 12) * 2
         val widthDp = (area * width / homeColumns()).coerceAtLeast(1)
         val heightDp = (Store.int("iconSize",44).coerceIn(24,68) + 36) * height
+        applyWidgetSize(widget, widthDp, heightDp)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyWidgetSize(widget: AppWidgetHostView, widthDp: Int, heightDp: Int) {
         runCatching { widget.updateAppWidgetSize(null, widthDp, heightDp, widthDp, heightDp) }
             .onFailure { Diagnostics.failure("Widget", it) }
+    }
+
+    private fun importedClock(item: JSONObject, label: String): View = column().apply {
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        setPadding(dp(14), 0, dp(8), 0)
+        val clockColor = homeControlColor()
+        addView(TextClock(this@HomeActivity).apply {
+            setTextColor(clockColor)
+            textSize = 40f
+            maxLines = 1
+        })
+        addView(TextClock(this@HomeActivity).apply {
+            setTextColor(clockColor)
+            textSize = 13f
+            val date = android.text.format.DateFormat.getBestDateTimePattern(language(), "EEEEdMMMM")
+            format12Hour = date
+            format24Hour = date
+            maxLines = 1
+        })
+        if (!locked()) {
+            setOnLongClickListener { widgetMenu(item, label); true }
+            customActions(this, widgetActions(item, label, direct = true))
+        }
     }
 
     private fun hosted(item: JSONObject, span: Int, height: Int): View {
@@ -2639,6 +2737,9 @@ class HomeActivity : BaseActivity() {
         val label = item.optString("label").ifBlank { tr("Widget", "Виджет", "Виҷет") }
         val widget = info?.let { provider ->
             runCatching { host.createView(this, widgetId, provider) }.onFailure { Diagnostics.failure("Widget", it) }.getOrNull()
+        }
+        if (widget == null && item.has("row") && item.has("col") && label == "Часы и дата") {
+            return importedClock(item, label)
         }
         if (widget == null) return Button(this).apply {
             text = label + " · " + tr("Reconnect widget", "Подключить виджет", "Пайвасти виҷет")
@@ -2650,7 +2751,16 @@ class HomeActivity : BaseActivity() {
         }
         widgetViews[widgetId] = WeakReference(widget)
         if (Store.bool("fullWidgets")) widget.setPadding(0, 0, 0, 0)
-        widget.post { resizeHost(widget, span, height) }
+        if (item.has("row") && item.has("col")) {
+            widget.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val widthPx = right - left
+                val heightPx = bottom - top
+                if (widthPx > 0 && heightPx > 0 && (widthPx != oldRight - oldLeft || heightPx != oldBottom - oldTop)) {
+                    val density = resources.displayMetrics.density
+                    widget.post { applyWidgetSize(widget, (widthPx / density).toInt(), (heightPx / density).toInt()) }
+                }
+            }
+        } else widget.post { resizeHost(widget, span, height) }
         return WidgetFrame().apply {
             addView(widget, FrameLayout.LayoutParams(-1,-1))
             if (!locked()) {
