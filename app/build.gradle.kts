@@ -11,8 +11,8 @@ android {
         applicationId = "com.islamiclauncher.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.0.10"
+        versionCode = 13
+        versionName = "1.0.11"
         resourceConfigurations.addAll(listOf("en", "ru", "tg"))
     }
     val keyFile = providers.environmentVariable("ISLAMIC_LAUNCHER_KEYSTORE")

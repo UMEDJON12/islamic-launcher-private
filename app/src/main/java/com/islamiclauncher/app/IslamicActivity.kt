@@ -58,8 +58,19 @@ class IslamicActivity : BaseActivity(), SensorEventListener {
     private var lastPlace: Place? = null
     private var lastSettings = ""
 
+    private val relativeRows = mutableListOf<(Instant, ZonedDateTime?) -> Unit>()
+    private var renderedDay: LocalDate? = null
+    private var renderedRevision = -1L
     private val tick = object : Runnable {
         override fun run() {
+            val place = Store.place()
+            if (renderedRevision != Store.settingsRevision ||
+                renderedDay != LocalDate.now(place?.zone ?: ZoneId.systemDefault())) render()
+            if (relativeRows.isNotEmpty() && place != null) {
+                val now = Instant.now()
+                val next = PrayerEngine.next(place, Store.options(), now)?.second
+                relativeRows.forEach { it(now, next) }
+            }
             val displayed = displayedDhikrDate
             if (section == "dhikr" && displayed != null && displayed != LocalDate.now(Store.place()?.zone ?: ZoneId.systemDefault())) render()
             if (heroCard != null) {
@@ -81,6 +92,7 @@ class IslamicActivity : BaseActivity(), SensorEventListener {
         calendarMonth = state?.getLong("calendarMonth") ?: 0
         moonDay = state?.getLong("moonDay") ?: 0
         dhikrGroup = state?.getInt("dhikrGroup") ?: -1
+        dhikrPrayer = Store.readEnum(state?.getString("dhikrPrayer").orEmpty(), Prayer.DHUHR)
         render()
         if (state == null && section.isEmpty()) com.islamiclauncher.app.settings_backup.OnboardingActivity.begin(this)
     }
@@ -97,6 +109,7 @@ class IslamicActivity : BaseActivity(), SensorEventListener {
         outState.putLong("calendarMonth", calendarMonth)
         outState.putLong("moonDay", moonDay)
         outState.putInt("dhikrGroup", dhikrGroup)
+        outState.putString("dhikrPrayer", dhikrPrayer.name)
         super.onSaveInstanceState(outState)
     }
 
@@ -137,7 +150,10 @@ class IslamicActivity : BaseActivity(), SensorEventListener {
         displayedDhikrDate = null
         compass = null
         compassStatus = null
+        relativeRows.clear()
+        renderedRevision = Store.settingsRevision
         lastPlace = Store.place()
+        renderedDay = LocalDate.now(lastPlace?.zone ?: ZoneId.systemDefault())
         lastSettings = Store.settings().toString()
         when (section) {
             "prayers" -> prayers()
@@ -243,6 +259,7 @@ class IslamicActivity : BaseActivity(), SensorEventListener {
         val title = if (next == null) tr("Choose a location", "Выбрать местоположение", "Интихоби макон")
             else "${prayerName(next.first)} · ${time(next.second)}"
         val timer = next?.let { duration(Duration.between(now, it.second.toInstant()).seconds) }.orEmpty()
+        val active = place?.let { PrayerEngine.current(it, Store.options(), now) }
         val city = place?.let {
             val day = now.atZone(it.zone).toLocalDate()
             val hijri = runCatching { PrayerEngine.hijri(day, Store.options().hijriOffset) }.getOrNull()
@@ -250,7 +267,9 @@ class IslamicActivity : BaseActivity(), SensorEventListener {
             val date = hijri?.let { h ->
                 "${h.get(ChronoField.DAY_OF_MONTH)} ${hijriMonth(h.get(ChronoField.MONTH_OF_YEAR))} ${h.get(ChronoField.YEAR)}"
             }
-            it.label + "\n" + listOfNotNull(date, civil).joinToString(" · ")
+            val prior = active?.takeIf { pair -> todayRows[pair.first]?.third != pair.second }
+                ?.let { pair -> tr("Current", "Текущий", "Ҷорӣ") + " · " + prayerName(pair.first) + " " + time(pair.second) }
+            it.label + "\n" + listOfNotNull(date, civil, prior).joinToString(" · ")
         }.orEmpty()
         if (heroPrayer?.text?.toString() != title) heroPrayer?.text = title
         if (countdown?.text?.toString() != timer) countdown?.text = timer
@@ -259,11 +278,10 @@ class IslamicActivity : BaseActivity(), SensorEventListener {
         heroDetails?.visibility = if (city.isEmpty()) View.GONE else View.VISIBLE
         card.contentDescription = if (next == null) title else tr("Next prayer", "Следующий намаз", "Намози навбатӣ") +
             " · $title · " + tr("$timer left", "осталось $timer", "$timer монд") + " · $city"
-        val active = todayRows.entries.lastOrNull { PrayerEngine.obligatory(it.key) && it.value.third.toInstant() <= now }?.key
         todayRows.forEach { (prayer, row) ->
             val (line, label, at) = row
             val upcoming = next?.second == at
-            val current = prayer == active
+            val current = active?.first == prayer && active.second == at
             val visual = when { upcoming -> "next"; current -> "current"; else -> "" }
             if (line.tag != visual) {
                 line.tag = visual
@@ -347,25 +365,32 @@ class IslamicActivity : BaseActivity(), SensorEventListener {
                 "Некоторые времена рассчитаны по опорной широте.", "Баъзе вақтҳо бо арзи ҷуғрофии намунавӣ ҳисоб шудаанд."))
             displayed.forEach { prayer ->
                 val time = schedule.times.getValue(prayer)
-                val secs = Duration.between(now, time.toInstant()).seconds
-                val after = Store.int("after_$prayer", 0)
-                val iqamah = time.plusMinutes(after.toLong())
-                val iqamahLeft = Duration.between(now, iqamah.toInstant()).seconds
-                val name = if (prayer == Prayer.DHUHR && options.friday != null && date.dayOfWeek == DayOfWeek.FRIDAY)
-                    tr("Jumu’ah", "Джума", "Ҷумъа") else prayerName(prayer)
-                val relative = when {
-                    scheduleTab != 0 -> ""
-                    secs < 0 -> " · " + tr("${duration(-secs)} ago", "прошло ${duration(-secs)}", "${duration(-secs)} пеш")
-                    next?.second == time -> " · " + tr("${duration(secs)} left", "осталось ${duration(secs)}", "${duration(secs)} монд")
-                    else -> ""
+                fun rowText(moment: Instant, upcoming: ZonedDateTime?): String {
+                    val secs = Duration.between(moment, time.toInstant()).seconds
+                    val after = Store.int("after_$prayer", 0)
+                    val iqamah = time.plusMinutes(after.toLong())
+                    val iqamahLeft = Duration.between(moment, iqamah.toInstant()).seconds
+                    val name = if (prayer == Prayer.DHUHR && options.friday != null && date.dayOfWeek == DayOfWeek.FRIDAY)
+                        tr("Jumu’ah", "Джума", "Ҷумъа") else prayerName(prayer)
+                    val relative = when {
+                        scheduleTab != 0 -> ""
+                        secs < 0 -> " · " + tr("${duration(-secs)} ago", "прошло ${duration(-secs)}", "${duration(-secs)} пеш")
+                        upcoming == time -> " · " + tr("${duration(secs)} left", "осталось ${duration(secs)}", "${duration(secs)} монд")
+                        else -> ""
+                    }
+                    val iqamahLine = if (after > 0) {
+                        val remaining = if (scheduleTab == 0 && secs <= 0 && iqamahLeft > 0) " · ${duration(iqamahLeft)}" else ""
+                        "\n" + tr("Iqamah", "Икамат", "Иқомат") + " ${time(iqamah)}$remaining"
+                    } else ""
+                    return "$name  ${time(time)}$relative$iqamahLine"
                 }
-                val iqamahLine = if (after > 0) {
-                    val remaining = if (scheduleTab == 0 && secs <= 0 && iqamahLeft > 0) " · ${duration(iqamahLeft)}" else ""
-                    "\n" + tr("Iqamah", "Икамат", "Иқомат") + " ${time(iqamah)}$remaining"
-                } else ""
-                val label = "$name  ${time(time)}$relative$iqamahLine"
+                val label = rowText(now, next?.second)
                 val view = if (PrayerEngine.obligatory(prayer)) body.button(label) { settings("prayer:${prayer.name}") }
                     else body.note(label)
+                if (scheduleTab == 0) relativeRows.add { moment, upcoming ->
+                    val updated = rowText(moment, upcoming)
+                    if (view.text.toString() != updated) view.text = updated
+                }
                 view.apply {
                     background = card()
                     setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -720,6 +745,13 @@ class IslamicActivity : BaseActivity(), SensorEventListener {
         val runtime = Store.runtime
         val marker = "dhikr2_migrated_$date"
         if (runtime.getBoolean(marker, false)) return
+        val cutoff = date.minusDays(30)
+        val cleanup = runtime.edit()
+        runtime.all.keys.forEach { key ->
+            val stamp = Regex("^(?:dhikr2_(?:migrated_)?|count_)([0-9]{4}-[0-9]{2}-[0-9]{2})").find(key)?.groupValues?.get(1)
+            if (stamp != null && stamp < cutoff.toString()) cleanup.remove(key)
+        }
+        cleanup.apply()
         val editor = runtime.edit()
         val groups = listOf(listOf("0-1","0-11","0-14"),listOf("1-1","1-8","1-14"),
             listOf("2-1","2-2","","","","2-6"),listOf("3-4","3-8","3-9","3-10"))

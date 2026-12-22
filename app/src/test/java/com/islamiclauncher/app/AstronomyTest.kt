@@ -60,7 +60,7 @@ class AstronomyTest {
         val friday = LocalDate.of(2026,12,4)
         val thursday = friday.minusDays(1)
         assertEquals(fixed, PrayerEngine.schedule(thursday,dushanbe,options).times.getValue(Prayer.DHUHR).toLocalTime())
-        assertEquals(jumuah.plusHours(1), PrayerEngine.schedule(friday,dushanbe,options).times.getValue(Prayer.DHUHR).toLocalTime())
+        assertEquals(jumuah, PrayerEngine.schedule(friday,dushanbe,options).times.getValue(Prayer.DHUHR).toLocalTime())
         assertEquals(jumuah, PrayerEngine.schedule(friday,dushanbe,options.copy(daylight=Daylight.AUTO)).times.getValue(Prayer.DHUHR).toLocalTime())
         assertEquals(fixed, PrayerEngine.schedule(friday,dushanbe,options.copy(friday=null)).times.getValue(Prayer.DHUHR).toLocalTime())
     }

@@ -1,6 +1,8 @@
 package com.islamiclauncher.app.settings_backup
 
 import android.Manifest
+import androidx.biometric.BiometricPrompt
+import androidx.biometric.BiometricManager
 import android.app.*
 import android.app.admin.DevicePolicyManager
 import android.app.role.RoleManager
@@ -244,7 +246,22 @@ class SettingsActivity : BaseActivity() {
         val disableable = initial == -1 && range.first == -1
         val off = tr("Off", "Выключено", "Хомӯш")
         val shown = if (disableable && value == -1) off else value.toString()
-        fun set(newValue: Int) { save(key, newValue, update); render() }
+        fun set(newValue: Int) {
+            if (key in setOf("dockPages", "dockRows", "dockColumns", "homeColumns")) {
+                fun valueOf(name: String, default: Int) = if (name == key) newValue else Store.int(name, default)
+                val capacity = valueOf("dockRows", 1) * valueOf("dockColumns", valueOf("homeColumns", 4))
+                val pages = valueOf("dockPages", 1)
+                val occupied = Store.array("home").objects().filter { it.optString("kind") == "dock" }
+                    .groupingBy { it.optInt("page") }.eachCount()
+                if (occupied.any { (page, count) -> page >= pages || count > capacity }) {
+                    feedback(tr("Move shortcuts out of the affected dock pages first",
+                        "Сначала перенесите лишние ярлыки со страниц док-бара", "Аввал миёнабурҳои зиёдатиро аз лавҳа кӯчонед"))
+                    return
+                }
+            }
+            save(key, newValue, update)
+            render()
+        }
         button("$title · $shown") {
             if (disableable) choose(title, listOf(off, tr("Set minutes", "Задать минуты", "Танзими дақиқаҳо")), if (value == -1) 0 else 1) {
                 if (it == 0) set(-1) else number(title, value.coerceAtLeast(0), 0..range.last, ::set)
@@ -599,7 +616,8 @@ class SettingsActivity : BaseActivity() {
         val title = tr("Lock again after, minutes", "Повторная блокировка приложения, мин", "Қулфи дубора, дақиқа")
         button("$title · ${Store.int("lockTimeout", 0)}") {
             choose(title, options.map(Int::toString), options.indexOf(Store.int("lockTimeout", 0))) {
-                save("lockTimeout", options[it]); render()
+                val timeout = options[it]
+                authorize { save("lockTimeout", timeout); render() }
             }
         }
         button(tr("Protected apps", "Заблокированные приложения", "Барномаҳои қулфшуда")) {
@@ -610,7 +628,7 @@ class SettingsActivity : BaseActivity() {
                 .setTitle(tr("Protected apps", "Заблокированные приложения", "Барномаҳои қулфшуда"))
                 .setMultiChoiceItems(installed.map { it.second }.toTypedArray(), checked) { _, index, enabled -> checked[index] = enabled }
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok) { _, _ -> Store.change(*keys.mapIndexed { i, key -> key to checked[i] }.toTypedArray()) }
+                .setPositiveButton(android.R.string.ok) { _, _ -> authorize(true) { Store.change(*keys.mapIndexed { i, key -> key to checked[i] }.toTypedArray()) } }
                 .show()
         }
         note(tr("App lock applies to launches from this launcher.", "Блокировка действует при запуске из этого лаунчера.",
@@ -699,6 +717,15 @@ class SettingsActivity : BaseActivity() {
             LocationRefresh.configure(this@SettingsActivity)
             queueRefresh()
         }
+        note(tr("GPS uses the phone time zone", "Для GPS используется часовой пояс телефона", "GPS минтақаи вақти телефонро истифода мебарад") + " · " + ZoneId.systemDefault().id)
+        if (Settings.Global.getInt(contentResolver, Settings.Global.AUTO_TIME_ZONE, 0) == 0)
+            button(tr("Automatic time zone off. Check before travelling.", "Автоопределение часового пояса выключено. При поездках проверьте время.", "Минтақаи вақти худкор хомӯш аст. Ҳангоми сафар вақтро санҷед.")) {
+                openSystem(Intent(Settings.ACTION_DATE_SETTINGS))
+            }
+        if (Store.text("locRefresh") == "before") note(tr("GPS update scheduled 15 minutes before each prayer",
+            "Обновление GPS запланировано за 15 минут до каждого намаза", "Навсозии GPS 15 дақиқа пеш аз ҳар намоз ба нақша гирифта шудааст"))
+        if (Store.text("locRefresh").isNotEmpty() && !Store.bool("locationAuto"))
+            button(tr("Updates paused for manual city. Switch to GPS", "Обновления приостановлены для ручного города. Перейти на GPS", "Навсозии шаҳри дастӣ боздошта шуд. Ба GPS гузаред")) { locate(true) }
         if (Store.text("locRefresh").isNotEmpty() && !LocationRefresh.hasBackground(this@SettingsActivity)) {
             button(tr("Allow automatic location updates", "Разрешить автообновление местоположения", "Иҷозати навсозии худкори макон")) { requestLocationAccess() }
         }
@@ -846,11 +873,14 @@ class SettingsActivity : BaseActivity() {
         AlertDialog.Builder(this).setMessage(prompt)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(android.R.string.ok) { _, _ ->
-                runCatching {
+                profileTask({
+                    checkpoint()
                     Store.importPoco(layout)
                     runCatching { android.appwidget.AppWidgetHost(this, 174).deleteHost() }
+                }) {
                     message(tr("Poco layout imported", "Раскладка Poco импортирована", "Тарҳи Poco ворид шуд"))
-                }.onFailure { badFile() }
+                    render()
+                }
             }.show()
     }
 
@@ -968,6 +998,8 @@ class SettingsActivity : BaseActivity() {
     }
 
     private fun quiet(body: LinearLayout) = with(body) {
+        if (!PrayerAlarms.isExact(this@SettingsActivity)) button(tr(
+            "Allow exact alarms to avoid delayed sound restoration", "Разрешите точные будильники, иначе звук может вернуться позже", "Барои сари вақт баргаштани садо зангҳои дақиқро иҷозат диҳед")) { route("permissions") }
         val manager = getSystemService(NotificationManager::class.java)
         if (!manager.isNotificationPolicyAccessGranted) button(tr("Grant Do Not Disturb access", "Разрешить доступ к «Не беспокоить»",
             "Додани иҷозати «Халал нарасонед»")) { openSystem(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
@@ -1008,13 +1040,17 @@ class SettingsActivity : BaseActivity() {
             "fastArafa" to tr("Fast on the Day of Arafah", "Пост в день Арафа", "Рӯзаи рӯзи Арафа"),
             "fastAshura" to tr("Fast on Ashura", "Пост в день Ашура", "Рӯзаи Ошӯро"),
             "fastShawwal" to tr("Six days of Shawwal", "Шесть дней Шавваля", "Шаш рӯзи Шаввол"),
-            "fastDhulHijjah" to tr("First ten days of Dhul Hijjah", "Первые десять дней Зуль-хиджа", "Даҳ рӯзи аввали Зулҳиҷҷа"),
+            "fastDhulHijjah" to tr("First nine days of Dhul Hijjah", "Первые девять дней Зуль-хиджа", "Нӯҳ рӯзи аввали Зулҳиҷҷа"),
             "kahf" to tr("Read Al-Kahf on Fridays", "Аль-Кахф по пятницам", "Сураи Каҳф рӯзи ҷумъа"),
             "dhikrMorning" to tr("Morning dhikr", "Утренние зикры", "Зикрҳои саҳар"),
             "dhikrEvening" to tr("Evening dhikr", "Вечерние зикры", "Зикрҳои шом"),
             "dhikrAfter" to tr("Dhikr after prayer", "Зикры после намаза", "Зикрҳо пас аз намоз"),
             "dhikrBed" to tr("Dhikr before sleep", "Зикры перед сном", "Зикрҳо пеш аз хоб"))
         items.forEach { (id, label) -> setting(label, id, false, true) }
+        scale(tr("Dhikr delay after iqamah or prayer start (min)", "Зикры через минут после икамата или начала намаза", "Зикрҳо баъди иқомат ё оғози намоз (дақ)"), "dhikrDelay", 10, 1..120, true)
+        requiredPrayers.forEach { prayer ->
+            setting(tr("Dhikr", "Зикры", "Зикрҳо") + " · " + prayerName(prayer), "dhikrAfter_$prayer", true, true)
+        }
         heading(tr("Custom reminders", "Пользовательские напоминания", "Ёдраскуниҳои шахсӣ"))
         button(tr("Add custom reminder", "Добавить своё напоминание", "Иловаи ёдраскунии шахсӣ")) { editReminder(null) }
         val rows = Store.array("reminders").objects()
@@ -1178,8 +1214,96 @@ class SettingsActivity : BaseActivity() {
         }
     }
 
+    private fun authorize(always: Boolean = false, action: () -> Unit) {
+        if (!always && Store.settings().keys().asSequence().none { it.startsWith("lock_") && Store.bool(it) }) {
+            action()
+            return
+        }
+        val unavailable = tr("Set an Android screen lock first", "Сначала установите блокировку экрана Android", "Аввал қулфи экрани Android-ро танзим кунед")
+        if (!getSystemService(KeyguardManager::class.java).isDeviceSecure) {
+            feedback(unavailable)
+            return
+        }
+        val allowed = (if (Build.VERSION.SDK_INT >= 30) BiometricManager.Authenticators.BIOMETRIC_STRONG
+            else BiometricManager.Authenticators.BIOMETRIC_WEAK) or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val prompt = BiometricPrompt(this, java.util.concurrent.Executor { handler.post(it) },
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    if (!isFinishing && !isDestroyed) action()
+                }
+            })
+        runCatching {
+            prompt.authenticate(BiometricPrompt.PromptInfo.Builder()
+                .setTitle(tr("Confirm changes", "Подтвердите изменения", "Тағйиротро тасдиқ кунед"))
+                .setAllowedAuthenticators(allowed).build())
+        }.onFailure { feedback(unavailable) }
+    }
+
+    private val recovery get() = File(noBackupFilesDir, "before-import.json")
+    private fun profileBytes(): ByteArray {
+        val data = Store.backup()
+        Store.validate(data)
+        return data.toString().toByteArray().also { require(it.size <= PROFILE_LIMIT) }
+    }
+
+    private fun checkpoint() {
+        val temp = File(noBackupFilesDir, "before-import.tmp")
+        try {
+            temp.writeBytes(profileBytes())
+            check(temp.renameTo(recovery))
+        } finally { temp.delete() }
+    }
+
+    private fun <T> profileTask(work: () -> T, done: (T) -> Unit) {
+        scheduler.execute {
+            val result = runCatching(work)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) result.onSuccess { value ->
+                    runCatching { done(value) }.onFailure { badFile() }
+                }.onFailure { badFile() }
+            }
+        }
+    }
+
+    private fun restoreProfile(profile: JSONObject) {
+        confirm {
+            authorize {
+                profileTask({
+                    Store.validate(profile)
+                    checkpoint()
+                    Store.restore(profile)
+                    afterReplacement(false)
+                }) { recreate() }
+            }
+        }
+    }
+
+    private fun afterReplacement(reset: Boolean) {
+        Silence.reconcile(this, true)
+        PrayerAlarms.cancelSnoozes(this)
+        runCatching { android.appwidget.AppWidgetHost(this, 174).deleteHost() }
+        if (reset) {
+            recovery.delete()
+            File(filesDir, "launcher.ttf").delete()
+        }
+        Store.runtime.edit().putLong("iconRevision", SystemClock.elapsedRealtime()).remove("activeLayoutProfile").apply()
+        LocationRefresh.configure(this)
+        PrayerAlarms.refresh(applicationContext)
+        if (Build.VERSION.SDK_INT >= 33) {
+            val tag = Store.text("language").takeIf { it in listOf("ru", "tg", "en") }.orEmpty()
+            getSystemService(LocaleManager::class.java).applicationLocales =
+                if (tag.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(tag)
+        }
+    }
+
     private fun backup(body: LinearLayout) = with(body) {
         button(tr("Named layout profiles","Именованные профили разметки","Профилҳои номдори тарҳ")) { route("layoutProfiles") }
+        note(tr("JSON profile (up to 16 MiB). Transfer photos, custom icons, fonts and audio separately and select them again. Reconnect widgets after importing.",
+            "Профиль JSON до 16 МБ. Перенесите фотографии, свои значки, шрифт и аудио отдельно и выберите их заново. После импорта подключите виджеты повторно.",
+            "Профили JSON то 16 МБ. Аксҳо, нишонаҳо, ҳуруф ва садоҳоро алоҳида гузаронед ва боз интихоб кунед. Виҷетҳоро дубора пайваст кунед."))
+        if (recovery.isFile) button(tr("Undo last import", "Вернуть профиль до импорта", "Барқарории профили пеш аз воридот")) {
+            profileTask({ JSONObject(recovery.readText()) }, ::restoreProfile)
+        }
         button(tr("Export profile", "Экспортировать профиль", "Содир кардани профил")) {
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -1207,14 +1331,12 @@ class SettingsActivity : BaseActivity() {
         }
         button(tr("Reset all settings", "Сбросить все настройки", "Барқарории ҳамаи танзимот")) {
             confirm {
-                Silence.reconcile(this@SettingsActivity, true)
-                runCatching { android.appwidget.AppWidgetHost(this@SettingsActivity, 174).deleteHost() }
-                Store.reset()
-                if (Build.VERSION.SDK_INT >= 33) getSystemService(LocaleManager::class.java).applicationLocales = LocaleList.getEmptyLocaleList()
-                LocationRefresh.configure(this@SettingsActivity)
-                Store.runtime.edit().putLong("iconRevision", SystemClock.elapsedRealtime()).apply()
-                queueRefresh()
-                recreate()
+                authorize {
+                    profileTask({
+                        Store.reset()
+                        afterReplacement(true)
+                    }) { recreate() }
+                }
             }
         }
         button(tr("Restart launcher", "Перезапустить лаунчер", "Оғози дубораи лаунчер")) {
@@ -1248,32 +1370,20 @@ class SettingsActivity : BaseActivity() {
             when (requestCode) {
                 78 -> activate(Store.decodePlace(JSONObject(data.getStringExtra("place") ?: return)), null, false)
                 70 -> {
-                    val output = data.data?.let { contentResolver.openOutputStream(it, "wt") } ?: error("output")
-                    output.bufferedWriter().use { it.write(Store.backup().toString(2)) }
-                    message(tr("Profile exported", "Профиль экспортирован", "Профил содир шуд"))
+                    val uri = data.data ?: return
+                    profileTask({
+                        val bytes = profileBytes()
+                        checkNotNull(contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+                    }) { message(tr("Profile exported", "Профиль экспортирован", "Профил содир шуд")) }
                 }
                 71 -> {
-                    val input = data.data?.let { contentResolver.openInputStream(it) } ?: error("input")
-                    val text = input.use { limited(it, 2097152).toString(Charsets.UTF_8) }
-                    val profile = JSONObject(text)
-                    if (PocoLayout.identifies(profile)) {
-                        importPoco(profile)
-                        return
-                    }
-                    confirm {
-                        runCatching {
-                            Silence.reconcile(this@SettingsActivity, true)
-                            Store.restore(profile)
-                            runCatching { android.appwidget.AppWidgetHost(this@SettingsActivity, 174).deleteHost() }
-                            if (Build.VERSION.SDK_INT >= 33) {
-                                val tag = Store.text("language").takeIf { it in listOf("ru", "tg", "en") }.orEmpty()
-                                getSystemService(LocaleManager::class.java).applicationLocales =
-                                    if (tag.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(tag)
-                            }
-                            LocationRefresh.configure(this@SettingsActivity)
-                            queueRefresh()
-                            recreate()
-                        }.onFailure { badFile() }
+                    val uri = data.data ?: return
+                    profileTask({
+                        checkNotNull(contentResolver.openInputStream(uri)).use {
+                            JSONObject(limited(it, PROFILE_LIMIT).toString(Charsets.UTF_8))
+                        }
+                    }) { profile ->
+                        if (PocoLayout.identifies(profile)) importPoco(profile) else restoreProfile(profile)
                     }
                 }
                 72 -> {
@@ -1328,5 +1438,8 @@ class SettingsActivity : BaseActivity() {
     private fun badFile() = message(tr("Could not open this file. Check the format and access.",
         "Не удалось открыть файл. Проверьте формат и доступ.", "Файл кушода нашуд. Шакл ва иҷозатро санҷед."))
 
-    companion object { private val scheduler = Executors.newSingleThreadExecutor() }
+    companion object {
+        private const val PROFILE_LIMIT = 16 * 1024 * 1024
+        private val scheduler = Executors.newSingleThreadExecutor()
+    }
 }

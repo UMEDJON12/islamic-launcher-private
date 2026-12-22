@@ -119,7 +119,21 @@ object PrayerEngine {
 
     fun hijri(date: LocalDate, correction: Int = 0): HijrahDate = HijrahDate.from(date.plusDays(correction.toLong()))
 
+    private data class Key(val date: LocalDate, val place: Place, val options: Options)
+    private val schedules = linkedMapOf<Key, Schedule>()
+
     fun schedule(date: LocalDate, place: Place, options: Options): Schedule {
+        val key = Key(date, place, options.copy(offsets = options.offsets.toMap()))
+        synchronized(schedules) { schedules[key]?.let { return it } }
+        val result = calculate(date, place, key.options)
+        synchronized(schedules) {
+            if (schedules.size >= 96) schedules.remove(schedules.keys.first())
+            schedules[key] = result
+        }
+        return result
+    }
+
+    private fun calculate(date: LocalDate, place: Place, options: Options): Schedule {
         val started = System.nanoTime()
         val yesterday = day(date.minusDays(1), place, options.hanafi)
         val today = day(date, place, options.hanafi)
@@ -155,9 +169,9 @@ object PrayerEngine {
         val times = values.mapValues { (prayer, value) ->
             val instant = anchor.plusSeconds(correction + (value + (options.offsets[prayer] ?: 0)).roundToLong() * 60)
             val friday = options.friday?.takeIf { prayer == Prayer.DHUHR && date.dayOfWeek == java.time.DayOfWeek.FRIDAY }
-            val fixedDhuhr = options.dhuhr?.takeIf { prayer == Prayer.DHUHR && friday == null }
+            val fixedDhuhr = friday ?: options.dhuhr?.takeIf { prayer == Prayer.DHUHR }
             if (fixedDhuhr != null) return@mapValues date.atTime(fixedDhuhr).atZone(place.zone)
-            val nominal = friday?.let { date.atTime(it).atZone(place.zone) } ?: instant.atZone(place.zone)
+            val nominal = instant.atZone(place.zone)
             when (options.daylight) {
                 Daylight.AUTO -> nominal
                 Daylight.STANDARD -> nominal.minusSeconds(place.zone.rules.getDaylightSavings(nominal.toInstant()).seconds)
@@ -167,14 +181,21 @@ object PrayerEngine {
         val estimatedTwilight = estimatedDawn || (options.method.interval == 0 && !rawNight.isFinite())
         Diagnostics.event("PrayerEngine", "Schedule method=${options.method} estimated=${today.estimated || estimatedTwilight} micros=${(System.nanoTime() - started) / 1000}",
             if (Diagnostics.detailed) "$date ${place.latitude}, ${place.longitude} ${place.zone}" else null)
-        return Schedule(date, times, today.estimated || estimatedTwilight)
+        return Schedule(date, java.util.Collections.unmodifiableMap(times), today.estimated || estimatedTwilight)
     }
 
     fun next(place: Place, options: Options, now: Instant = Instant.now()): Pair<Prayer, ZonedDateTime>? {
         val date = now.atZone(place.zone).toLocalDate()
-        return (0L..2L).flatMap { schedule(date.plusDays(it), place, options).times.entries }
+        return (-1L..2L).flatMap { schedule(date.plusDays(it), place, options).times.entries }
             .filter { obligatory(it.key) && it.value.toInstant() > now }
             .minByOrNull { it.value.toInstant() }?.toPair()
+    }
+
+    fun current(place: Place, options: Options, now: Instant = Instant.now()): Pair<Prayer, ZonedDateTime>? {
+        val date = now.atZone(place.zone).toLocalDate()
+        return (-2L..1L).flatMap { schedule(date.plusDays(it), place, options).times.entries }
+            .filter { obligatory(it.key) && it.value.toInstant() <= now }
+            .maxByOrNull { it.value.toInstant() }?.toPair()
     }
 
     fun qibla(place: Place): Pair<Double, Double> {

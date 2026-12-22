@@ -277,7 +277,10 @@ class HomeActivity : BaseActivity() {
         folderDialog?.let { dialog ->
             folderKey?.let { key -> dialog.window?.decorView?.findViewWithTag<View>(key)?.let { focusFolder(dialog, it) } }
         }
-        if (settingsRevision != Store.settingsRevision) render()
+        if (settingsRevision != Store.settingsRevision) {
+            unlockUntil.clear()
+            render()
+        }
         else {
             if (homeRevision != Store.homeRevision) applyLayout(itemRows())
             if (iconsChanged && inventoryLoaded) {
@@ -412,7 +415,7 @@ class HomeActivity : BaseActivity() {
                     icons.resize(maxOf(512, list.size + 64))
                     pruneRemovedApps(removed)
                     seedDock(list)
-                    addNewApps(list)
+                    addNewApps(list, successful.map { users.getSerialNumberForUser(it).toString() }.toSet())
                     if (presentationChanged) {
                         drawerRefresh?.invoke()
                         if (dirty.isNotEmpty() || affected.any { it.first == currentIconPack }) drawerList?.adapter?.notifyDataSetChanged()
@@ -627,23 +630,31 @@ class HomeActivity : BaseActivity() {
         })
     }
 
-    private fun addNewApps(list: List<App>) {
+    private fun addNewApps(list: List<App>, loaded: Set<String>) {
         val current = list.groupBy { it.key.substringBefore(':') + ":" + it.info.applicationInfo.packageName }
         val runtime = Store.runtime
         val previous = runtime.getStringSet("launcherInstalled", null)
         if (previous == null && list.isEmpty()) return
-        runtime.edit().putStringSet("launcherInstalled", current.keys.toSet()).apply()
+        val retained = previous.orEmpty().filter { it.substringBefore(':') !in loaded }
+        runtime.edit().putStringSet("launcherInstalled", current.keys.toSet() + retained).apply()
         if (previous == null || !Store.bool("autoAddApps") || locked()) return
         val existing = itemRows().toMutableList()
         val present = existing.map { it.optString("key") }.toSet()
         var limit = pages
-        val cap = Store.int("homeColumns",4).coerceIn(2,7) * Store.int("homeRows",5).coerceIn(2,10)
+        val free = mutableMapOf<Int, Int>()
+        fun vacancies(at: Int): Int {
+            val grid = CellMap(existing.filter { location(it, at, false) }, homeRows(), homeColumns())
+            return (0 until homeRows() * homeColumns()).count { i ->
+                grid.at(PocoLayout.Cell(i / homeColumns(), i % homeColumns())) == null
+            }
+        }
         var inserted = false
         for (key in current.keys - previous) {
             val app = current.getValue(key).first()
             if (app.key in present || app.info.applicationInfo.packageName in iconPacks && Store.bool("hideIconPacks")) continue
-            val index = (0 until limit).firstOrNull { at -> existing.count { it.optString("kind") != "dock" && it.optInt("page") == at } < cap }
+            val index = (0 until limit).firstOrNull { at -> free.getOrPut(at) { vacancies(at) } > 0 }
                  ?: if (limit < 20) limit++ else break
+            free[index] = free.getOrPut(index) { vacancies(index) } - 1
             existing += JSONObject().put("id", UUID.randomUUID().toString()).put("kind","app").put("page",index).put("key",app.key)
             inserted = true
         }
@@ -1123,10 +1134,10 @@ class HomeActivity : BaseActivity() {
             val next = PrayerEngine.next(place, options, now)
             if (next != null) lines.add("${prayerName(next.first)} · ${time(next.second)} · ${duration(Duration.between(now, next.second.toInstant()).seconds)}")
             val today = PrayerEngine.schedule(zoned.toLocalDate(), place, options)
-            val last = today.times.filterKeys(PrayerEngine::obligatory).entries.lastOrNull { it.value.toInstant() <= now }
+            val last = PrayerEngine.current(place, options, now)
             if (last != null) {
-                val delay = Store.int("after_${last.key}", 0)
-                val iqamah = last.value.plusMinutes(delay.toLong()).toInstant()
+                val delay = Store.int("after_${last.first}", 0)
+                val iqamah = last.second.plusMinutes(delay.toLong()).toInstant()
                 if (delay > 0 && iqamah > now) lines.add(tr("Iqamah", "Икамат", "Иқомат") +
                     " · " + duration(Duration.between(now, iqamah).seconds))
             }
@@ -1317,6 +1328,11 @@ class HomeActivity : BaseActivity() {
         }
     }
 
+    private val lockCells = java.util.WeakHashMap<View, Boolean>()
+    private fun onEmptyLockCell(x: Float, y: Float): Boolean = lockCells.keys.any {
+        it.isShown && onScreen(it)?.contains(x.toInt(), y.toInt()) == true
+    }
+
     private fun emptyLockCell(): View = object : View(this@HomeActivity) {
         private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
@@ -1329,6 +1345,7 @@ class HomeActivity : BaseActivity() {
         init {
             isFocusable = true
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            lockCells[this] = true
             contentDescription = tr("Empty space. Double tap to turn off the screen",
                 "Пустое место. Нажмите дважды, чтобы выключить экран",
                 "Ҷойи холӣ. Барои хомӯш кардани экран ду бор ламс кунед")
@@ -2297,11 +2314,12 @@ class HomeActivity : BaseActivity() {
                 }
                 val remaining = rows.filter { it.optString("kind") == "dock" || it.optInt("page") != page }
                 remaining.filter { it.optString("kind") != "dock" && it.optInt("page") > page }.forEach { it.put("page", it.optInt("page") - 1) }
-                pages--
                 val default = defaultPage()
-                Store.change("pages" to pages, "defaultPage" to (if (default > page) default - 1 else default).coerceIn(0, pages - 1))
+                pages--
+                Store.change("pages" to pages, "defaultPage" to defaultAfterDeletion(default, page, pages))
                 page = page.coerceAtMost(pages - 1)
-                saveItems(remaining)
+                Store.write("home", remaining.jsonArray())
+                render()
             }.show()
     }
 
@@ -3387,9 +3405,16 @@ class HomeActivity : BaseActivity() {
 
     private fun saveWidgetSize(item: JSONObject, width: Int, height: Int, method: String) {
         val id = item.optString("id")
-        val rows = itemRows().map {
-            if (it.optString("id") == id) JSONObject(it.toString()).put("width", width).put("height", height) else it
+        val rows = itemRows()
+        val source = rows.firstOrNull { it.optString("id") == id } ?: return
+        val grid = CellMap(rows.filter { location(it, source.optInt("page"), false) }, homeRows(), homeColumns())
+        if (!grid.fitsResize(source, width, height)) {
+            widgetViews[source.optInt("widgetId")]?.get()?.let { resizeHost(it, source.optInt("width", 2), source.optInt("height", 2)) }
+            feedback(tr("Not enough space. Move nearby items first.", "Недостаточно места. Сначала переместите соседние значки.", "Ҷой нест. Аввал нишонаҳои ҳамсояро кӯчонед."))
+            return
         }
+        grid.pin()
+        source.put("width", width).put("height", height)
         saveItems(rows)
         Diagnostics.event("Widget", "Resize ${width}x$height method=$method", item.optString("provider"))
         feedback(tr("Widget size: $width by $height", "Размер виджета $width на $height", "Андозаи виҷет $width ба $height"))
@@ -3730,7 +3755,7 @@ class HomeActivity : BaseActivity() {
                     if (!readerOwnsGesture && abs(x) < dp(12) && abs(y) < dp(12)) {
                         if (pointers == 2) gesture("tap2")
                         else if (event.eventTime - lastTap < 300) {
-                            if (Store.text("gesture_double") != "lock" && !Store.bool("doubleTapEmptyLock")) gesture("double")
+                            if (!Store.bool("doubleTapEmptyLock") || !onEmptyLockCell(event.rawX, event.rawY)) gesture("double")
                             lastTap = 0L
                         }
                         else lastTap = event.eventTime

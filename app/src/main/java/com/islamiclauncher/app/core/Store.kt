@@ -9,7 +9,6 @@ import android.os.LocaleList
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.room.*
@@ -32,11 +31,34 @@ interface Sections {
     @Query("SELECT * FROM sections") fun all(): List<Section>
     @Insert(onConflict = OnConflictStrategy.REPLACE) fun write(row: Section)
     @Insert(onConflict = OnConflictStrategy.REPLACE) fun writeAll(rows: List<Section>)
-    @Query("DELETE FROM sections") fun clear()
+    @Query("DELETE FROM sections WHERE name GLOB :pattern") fun deleteParts(pattern: String)
 }
 
 @androidx.room.Database(entities = [Section::class], version = 1, exportSchema = true)
 abstract class Database : RoomDatabase() { abstract fun sections(): Sections }
+
+// Keep individual SQLite rows small even for profiles containing many layouts.
+internal fun splitSection(row: Section): List<Section> {
+    if (row.json.length <= 200_000) return listOf(row)
+    val parts = mutableListOf<Section>()
+    var start = 0
+    while (start < row.json.length) {
+        var end = minOf(row.json.length, start + 200_000)
+        if (row.json[end - 1].isHighSurrogate() && end < row.json.length) end--
+        parts.add(Section("${row.name}#${parts.size}", row.json.substring(start, end)))
+        start = end
+    }
+    return parts + Section(row.name, "#${parts.size}")
+}
+
+internal fun joinSections(rows: List<Section>): Map<String, String> {
+    val byName = rows.associate { it.name to it.json }
+    return byName.filterKeys { '#' !in it }.mapValues { (name, value) ->
+        if (!value.startsWith("#")) value else buildString {
+            repeat(value.drop(1).toInt()) { append(byName.getValue("$name#$it")) }
+        }
+    }
+}
 
 object Store {
     private lateinit var dataStore: DataStore<Preferences>
@@ -56,8 +78,44 @@ object Store {
         database = Room.databaseBuilder(app, Database::class.java, "launcher.db").build()
         runtime = app.getSharedPreferences("runtime", Context.MODE_PRIVATE)
         dataStore = PreferenceDataStoreFactory.create { app.preferencesDataStoreFile("launcher") }
-        cached = runCatching { JSONObject(runBlocking(Dispatchers.IO) { dataStore.data.first()[key] ?: "{}" }) }
-            .getOrDefault(JSONObject())
+        // Read the legacy preference once. New snapshots share a transaction with the layout.
+        val initial = runBlocking(Dispatchers.IO) { joinSections(database.sections().all()) }
+        sections = initial
+        cached = runCatching {
+            JSONObject(initial[CONFIG] ?: runBlocking(Dispatchers.IO) { dataStore.data.first()[key] ?: "{}" })
+        }.getOrElse {
+            runtime.edit().putBoolean("storageError", true).apply()
+            JSONObject()
+        }
+    }
+
+    private const val CONFIG = "_settings"
+    @Volatile private var sections: Map<String, String> = emptyMap()
+    private val disk = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    // One ordered writer. Never expose live, mutable JSON objects to another thread.
+    private fun persist(rows: List<Section>, durable: Boolean = false) {
+        val task = Runnable {
+            val parts = rows.flatMap(::splitSection)
+            database.runInTransaction(Runnable {
+                val dao = database.sections()
+                rows.forEach { dao.deleteParts("${it.name}#*") }
+                dao.writeAll(parts)
+            })
+        }
+        if (durable) disk.submit(task).get()
+        else disk.execute {
+            try { task.run() } catch (e: Exception) {
+                com.islamiclauncher.app.diagnostics.Diagnostics.failure("Storage", e)
+                runtime.edit().putBoolean("storageError", true).apply()
+            }
+        }
+        sections = sections + rows.associate { it.name to it.json }
+        if (rows.any { it.name == "home" }) homeWrites.incrementAndGet()
+        rows.firstOrNull { it.name == CONFIG }?.let {
+            cached = JSONObject(it.json)
+            settingsRevision++
+        }
     }
 
     fun settings() = JSONObject(cached.toString())
@@ -71,12 +129,7 @@ object Store {
         save(settings)
     }
 
-    private fun save(settings: JSONObject) {
-        val data = settings.toString()
-        runBlocking(Dispatchers.IO) { dataStore.edit { it[key] = data } }
-        cached = JSONObject(data)
-        settingsRevision++
-    }
+    private fun save(settings: JSONObject) = persist(listOf(Section(CONFIG, settings.toString())))
 
     private val profiles = setOf("home", "tabs", "locations", "reminders", "widgets", "layoutProfiles")
     private val layoutKeys = setOf(
@@ -88,25 +141,20 @@ object Store {
         "drawerBlur","drawerLegacyBackdrop","drawerOverscroll","autoAddApps","iconSize","labelSize","labelLines","labelColor","labelShadow",
         "iconBack","iconShape","iconPack","styleLegacyIcons","dynamicIcons","badges","badgeNumber","badgeColor","badgePosition","badgeLeft","badgeSize"
     )
-    fun array(section: String) = runBlocking(Dispatchers.IO) {
-        JSONArray(database.sections().read(section)?.json ?: "[]")
+    fun array(section: String) = JSONArray(sections[section] ?: "[]")
+
+    fun write(section: String, content: JSONArray) = writeSections(section to content)
+
+    @Synchronized fun writeSections(vararg sections: Pair<String, JSONArray>) {
+        persist(sections.map { (name, entries) -> Section(name, entries.toString()) })
     }
 
-    fun write(section: String, content: JSONArray) = runBlocking(Dispatchers.IO) {
-        database.sections().write(Section(section, content.toString()))
-        if (section == "home") homeWrites.incrementAndGet()
-        Unit
-    }
-
-    fun writeSections(vararg sections: Pair<String, JSONArray>) = runBlocking(Dispatchers.IO) {
-        database.sections().writeAll(sections.map { (name, entries) -> Section(name, entries.toString()) })
-        if (sections.any { it.first == "home" }) homeWrites.incrementAndGet()
-        Unit
-    }
-
-    fun backup(): JSONObject = runBlocking(Dispatchers.IO) {
+    fun backup(layoutOnly: Boolean = false): JSONObject {
+        val (snapshot, config) = synchronized(this) { sections to cached }
         val sections = JSONObject()
-        database.sections().all().filter { it.name in profiles }.forEach { sections.put(it.name, JSONArray(it.json)) }
+        profiles.filter { !layoutOnly || it in setOf("home", "tabs", "widgets") }.forEach {
+            sections.put(it, JSONArray(snapshot[it] ?: "[]"))
+        }
         val widgets = sections.optJSONArray("widgets")?.objects().orEmpty().associateBy { it.optInt("widgetId", -1) }
         sections.optJSONArray("home")?.objects().orEmpty().filter { it.optString("kind") == "widget" }.forEach { item ->
             widgets[item.optInt("widgetId", -1)]?.let { config ->
@@ -116,15 +164,56 @@ object Store {
         sections.optJSONArray("layoutProfiles")?.objects()?.forEach { profile ->
             profile.optJSONObject("data")?.optJSONArray("home")?.objects()?.forEach { it.remove("widgetId") }
         }
-        JSONObject().put("version", 1).put("settings", settings()).put("sections", sections)
+        return JSONObject().put("version", 2).put("settings", JSONObject(config.toString())).put("sections", sections)
+    }
+
+    fun validate(data: JSONObject) {
+        val version = data.getInt("version")
+        require(version in 1..2)
+        val config = data.getJSONObject("settings")
+        if (config.has("place")) decodePlace(config.getJSONObject("place"))
+        val sections = data.getJSONObject("sections")
+        require(version == 2 || profiles.any { sections.has(it) })
+        profiles.forEach { name ->
+            if (version == 1 && !sections.has(name)) return@forEach
+            val array = sections.getJSONArray(name)
+            require(array.length() <= 8192 && array.objects().size == array.length())
+            val ids = hashSetOf<String>()
+            array.objects().forEach { row ->
+                if (name != "widgets") require(row.optString("id").isNotBlank() && ids.add(row.getString("id")))
+                when (name) {
+                    "locations" -> decodePlace(row)
+                    "reminders" -> {
+                        require(row.getString("title").isNotBlank())
+                        Prayer.valueOf(row.getString("prayer"))
+                        require(row.getInt("days") in 1..127 && row.getInt("offset") in -240..240)
+                    }
+                    "home" -> {
+                        val kind = row.getString("kind")
+                        require(kind in listOf("app", "dock", "folder", "widget", "action", "web_shortcut"))
+                        require(row.getInt("page") in 0 until (if (kind == "dock") config.optInt("dockPages", 1) else config.optInt("pages", 1)))
+                        if (kind == "folder") row.getJSONArray("members")
+                        else if (kind != "widget") require(row.getString("key").isNotBlank())
+                    }
+                    "tabs" -> row.getJSONArray("members")
+                    "layoutProfiles" -> {
+                        val layout = row.getJSONObject("data")
+                        layout.getJSONObject("settings")
+                        layout.getJSONArray("home")
+                        layout.getJSONArray("tabs")
+                    }
+                }
+            }
+        }
     }
 
     @Synchronized fun restore(data: JSONObject) {
-        require(data.getInt("version") == 1)
+        validate(data)
         val config = data.getJSONObject("settings")
         val sections = data.getJSONObject("sections")
-        val rows = profiles.filter { it != "layoutProfiles" || sections.has(it) }.map { name ->
-            val array = if (sections.has(name)) sections.getJSONArray(name) else JSONArray()
+        // Version 1 omitted never-written sections. Preserve existing data in that case.
+        val rows = profiles.filter { sections.has(it) }.map { name ->
+            val array = sections.getJSONArray(name)
             require(array.length() <= 8192)
             require((0 until array.length()).all { array.optJSONObject(it) != null })
             if (name == "locations") array.objects().forEach(::decodePlace)
@@ -142,32 +231,18 @@ object Store {
             }
             Section(name, if (name == "widgets") "[]" else array.toString())
         }
-        val original = settings()
-        save(config)
-        try {
-            runBlocking(Dispatchers.IO) { database.sections().writeAll(rows) }
-            homeWrites.incrementAndGet()
-        } catch (failure: Exception) {
-            save(original)
-            throw failure
-        }
+        persist(rows + Section(CONFIG, config.toString()), durable = true)
     }
 
     @Synchronized internal fun importPoco(layout: PocoLayout.Import) {
-        val previous = settings()
-        val updated = JSONObject(previous.toString())
+        val updated = settings()
         layout.settings.forEach { (name, value) -> updated.put(name, value) }
-        save(updated)
-        try {
-            writeSections("home" to layout.home, "widgets" to JSONArray())
-        } catch (failure: Exception) {
-            save(previous)
-            throw failure
-        }
+        persist(listOf(Section(CONFIG, updated.toString()), Section("home", layout.home.toString()),
+            Section("widgets", "[]")), durable = true)
     }
 
     fun layoutSnapshot(): JSONObject {
-        val backup = backup()
+        val backup = backup(layoutOnly = true)
         val options = JSONObject()
         val settings = backup.getJSONObject("settings")
         settings.keys().asSequence().filter { it in layoutKeys }.forEach { options.put(it,settings.get(it)) }
@@ -186,19 +261,16 @@ object Store {
         val original = settings()
         val updated = JSONObject(original.toString())
         layoutKeys.forEach { key -> if (configuration.has(key)) updated.put(key,configuration.get(key)) else updated.remove(key) }
-        save(updated)
-        try {
-            writeSections("home" to home, "tabs" to tabs)
-        } catch (failure: Exception) {
-            save(original)
-            throw failure
-        }
+        persist(listOf(Section(CONFIG, updated.toString()), Section("home", home.toString()), Section("tabs", tabs.toString())))
     }
 
     @Synchronized fun reset() {
-        runBlocking(Dispatchers.IO) { database.sections().clear() }
-        homeWrites.incrementAndGet()
-        save(JSONObject())
+        persist((sections.keys - CONFIG).map { Section(it, "[]") } + Section(CONFIG, "{}"), durable = true)
+        val edit = runtime.edit().remove("temporaryLock").remove("activeLayoutProfile").remove("page")
+            .remove("launcherInstalled")
+        runtime.all.keys.filter { it.startsWith("dhikr2_") || it.startsWith("count_") || it.startsWith("uses_") }
+            .forEach { edit.remove(it) }
+        edit.apply()
     }
 
     fun place(): Place? {

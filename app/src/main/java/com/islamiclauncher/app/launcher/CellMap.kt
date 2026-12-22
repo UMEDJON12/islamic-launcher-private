@@ -32,7 +32,18 @@ internal class CellMap(val items: List<JSONObject>, requestedRows: Int, val colu
         return PocoLayout.Cell(index / columns,index % columns)
     }
 
+    fun fitsResize(item: JSONObject, width: Int, height: Int): Boolean {
+        val old = cell(item) ?: return false
+        val next = old.copy(width = width, height = height)
+        return next.fits(rows, columns) && next.indices(columns).all { index ->
+            occupied[index]?.optString("id")?.let { it == item.optString("id") } ?: true
+        }
+    }
+
     fun pin() {
         for (item in items) cell(item)?.let { item.put("row",it.row).put("col",it.col) }
     }
 }
+
+internal fun defaultAfterDeletion(old: Int, removed: Int, remaining: Int) =
+    (if (old > removed) old - 1 else old).coerceIn(0, remaining - 1)

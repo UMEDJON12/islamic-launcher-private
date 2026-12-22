@@ -56,12 +56,11 @@ class PrayerLockerActivity : BaseActivity() {
             val now = Instant.now()
             val localDate = now.atZone(place.zone).toLocalDate()
             val options = Store.options()
-            val recent = (-1L..0L).flatMap { shift -> PrayerEngine.schedule(localDate.plusDays(shift),place,options).times.entries }
-                .filter { PrayerEngine.obligatory(it.key) && !it.value.toInstant().isAfter(now) }.maxByOrNull { it.value.toInstant() }
+            val recent = PrayerEngine.current(place, options, now)
             val next = PrayerEngine.next(place,options,now)
             val date = runCatching { PrayerEngine.hijri(localDate,options.hijriOffset) }.getOrNull()
             return listOfNotNull(
-                recent?.let { context.tr("Current", "Текущий", "Ҷорӣ") + " · " + context.prayerName(it.key) + " " + context.time(it.value) },
+                recent?.let { context.tr("Current", "Текущий", "Ҷорӣ") + " · " + context.prayerName(it.first) + " " + context.time(it.second) },
                 next?.let { context.tr("Next", "Следующий", "Навбатӣ") + " · " + context.prayerName(it.first) + " " + context.time(it.second) +
                     " · " + context.duration(Duration.between(now,it.second.toInstant()).seconds) },
                 date?.let { "${it.get(ChronoField.DAY_OF_MONTH)} ${context.hijriMonth(it.get(ChronoField.MONTH_OF_YEAR))} ${it.get(ChronoField.YEAR)}" }

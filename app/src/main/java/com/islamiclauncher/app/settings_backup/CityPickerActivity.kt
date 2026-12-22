@@ -28,11 +28,16 @@ private object CityAtlas {
     @Volatile private var open: SQLiteDatabase? = null
     @Synchronized fun database(context: Context): SQLiteDatabase {
         open?.let { return it }
-        val file = File(context.noBackupFilesDir, "cities-v2.db")
+        val folder = context.noBackupFilesDir
+        @Suppress("DEPRECATION")
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionCode
+        val file = File(folder, "cities-v2-$version.db")
         if (!file.exists()) {
             val partial = File(context.noBackupFilesDir, "cities-v2.partial")
             context.assets.open("cities-v2.db").use { input -> partial.outputStream().use(input::copyTo) }
             check(partial.renameTo(file))
+            folder.listFiles()?.filter { it != file && it.name.startsWith("cities-v2") && it.extension == "db" }
+                ?.forEach { it.delete() }
         }
         return SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).also { open = it }
     }

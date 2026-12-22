@@ -52,6 +52,12 @@ open class BaseActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (Store.runtime.getBoolean("storageError", false)) {
+            Store.runtime.edit().remove("storageError").apply()
+            message(tr("Save failed. Check free storage.", "Не удалось сохранить изменения. Проверьте свободное место.", "Сабт нашуд. Ҷойи холиро санҷед."))
+        }
+        if (Store.runtime.contains("ringerUntil") && !com.islamiclauncher.app.alarm_audio.Silence.active())
+            com.islamiclauncher.app.alarm_audio.Silence.reconcile(this)
         if (activeLanguage != language().language || activeTheme != Store.text("theme", "system") || activeDark != dark) {
             Diagnostics.event("Theme", "configuration changed")
             recreate()

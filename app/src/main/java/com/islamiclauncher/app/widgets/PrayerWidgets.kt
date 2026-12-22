@@ -96,9 +96,7 @@ object PrayerWidgets {
             val date = now.atZone(place.zone).toLocalDate()
             val next = PrayerEngine.next(place,options,now)
             val today = PrayerEngine.schedule(date,place,options).times.filterKeys(PrayerEngine::obligatory)
-            val current = (-1L..0L).flatMap { shift -> PrayerEngine.schedule(date.plusDays(shift),place,options).times.entries }
-                .filter { PrayerEngine.obligatory(it.key) && !it.value.toInstant().isAfter(now) }
-                .maxByOrNull { it.value.toInstant() }?.key
+            val current = PrayerEngine.current(place, options, now)?.first
             val accent = if (Color.luminance(bg) < .35) 0xffa4f5ca.toInt() else 0xff075b3c.toInt()
             val muted = if (Color.luminance(bg) < .35) 0xffcfded7.toInt() else 0xff364c41.toInt()
             val cells = listOf(R.id.widget_cell_0,R.id.widget_cell_1,R.id.widget_cell_2,R.id.widget_cell_3,R.id.widget_cell_4)

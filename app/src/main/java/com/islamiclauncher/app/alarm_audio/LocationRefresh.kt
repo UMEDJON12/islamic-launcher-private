@@ -31,6 +31,7 @@ object LocationRefresh {
         val jobs = context.getSystemService(JobScheduler::class.java)
         jobs.cancel(PERIODIC)
         val mode = Store.text("locRefresh")
+        if (mode != "before" || !Store.bool("locationAuto")) jobs.cancel(SINGLE)
         if (mode !in listOf("periodic", "wifi") || !Store.bool("locationAuto") || !hasBackground(context)) return
         jobs.schedule(JobInfo.Builder(PERIODIC, ComponentName(context, LocationJob::class.java)).setPeriodic(3 * 3600000L)
             .setPersisted(true).apply { if (mode == "wifi") setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED) }.build())
@@ -53,6 +54,7 @@ class LocationJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Diagnostics.event("Location", "Started background refresh")
         if (current != null || !Store.bool("locationAuto") || !LocationRefresh.hasBackground(this)) return false
+        if (params.jobId == LocationRefresh.SINGLE && Store.text("locRefresh") != "before") return false
         if (Store.text("locRefresh") == "wifi") {
             val network = getSystemService(ConnectivityManager::class.java)
             if (network.getNetworkCapabilities(network.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return false
