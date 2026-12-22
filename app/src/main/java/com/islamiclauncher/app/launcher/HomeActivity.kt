@@ -415,7 +415,7 @@ class HomeActivity : BaseActivity() {
                     icons.resize(maxOf(512, list.size + 64))
                     pruneRemovedApps(removed)
                     seedDock(list)
-                    addNewApps(list, successful.map { users.getSerialNumberForUser(it).toString() }.toSet())
+                    addNewApps(list)
                     if (presentationChanged) {
                         drawerRefresh?.invoke()
                         if (dirty.isNotEmpty() || affected.any { it.first == currentIconPack }) drawerList?.adapter?.notifyDataSetChanged()
@@ -630,11 +630,13 @@ class HomeActivity : BaseActivity() {
         })
     }
 
-    private fun addNewApps(list: List<App>, loaded: Set<String>) {
+    private fun addNewApps(list: List<App>) {
         val current = list.groupBy { it.key.substringBefore(':') + ":" + it.info.applicationInfo.packageName }
         val runtime = Store.runtime
         val previous = runtime.getStringSet("launcherInstalled", null)
         if (previous == null && list.isEmpty()) return
+        // An unavailable profile has no visible apps and must retain its existing inventory.
+        val loaded = current.keys.mapTo(hashSetOf()) { it.substringBefore(':') }
         val retained = previous.orEmpty().filter { it.substringBefore(':') !in loaded }
         runtime.edit().putStringSet("launcherInstalled", current.keys.toSet() + retained).apply()
         if (previous == null || !Store.bool("autoAddApps") || locked()) return
