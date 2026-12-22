@@ -565,7 +565,7 @@ class HomeActivity : BaseActivity() {
         if (key.startsWith("action:")) { performLauncherAction(key.substringAfter(':')); return }
         val imported = importedTargets[key]
         if (key.startsWith("web:") && imported != null) { openWebShortcut(imported); return }
-        if (imported?.optString("appPackage") == packageName) { settings(); return }
+        if (imported?.optString("appPackage") == packageName) { center(); return }
         val selected = importedApp(key) ?: appIndex[key]
         if (selected == null) {
             message(tr("App is unavailable", "Приложение недоступно", "Барнома дастнорас аст"))
@@ -1575,18 +1575,15 @@ class HomeActivity : BaseActivity() {
     private fun tile(key: String, item: JSONObject? = null): View {
         val label = appName(key)
         val web = key.startsWith("web:") && importedTargets.containsKey(key)
-        val view = column().apply {
+        val column = if (web) object : LinearLayout(this) {
+            override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
+        }.apply { orientation = LinearLayout.VERTICAL } else column()
+        val view = column.apply {
             gravity = Gravity.CENTER
             isFocusable = true
             isClickable = true
             tag = key
             contentDescription = if (web) label + ", " + tr("Web shortcut", "Веб-ярлык", "Миёнбури веб") else label
-            if (web) accessibilityDelegate = object : View.AccessibilityDelegate() {
-                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
-                    super.onInitializeAccessibilityNodeInfo(host, info)
-                    info.className = Button::class.java.name
-                }
-            }
             setPadding(dp(2), dp(4), dp(2), dp(2))
             background = ripple()
             setOnClickListener { targetApp(key) }
