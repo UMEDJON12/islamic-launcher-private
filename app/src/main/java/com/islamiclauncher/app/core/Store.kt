@@ -75,7 +75,7 @@ object Store {
     private val layoutKeys = setOf(
         "pages","defaultPage","homeColumns","homeRows","margin","homeLocked","keepPage","rotate","wallpaper","wallpaperScroll","wallpaperShade",
         "darkBars","immersion","effect","animation","pageSpeed","launchAnimation","fullWidgets","folderTitles","folderCorner",
-        "homeSearch","islamicPage","panel","panelPrayer","panelDate","panelHijri","panelClock","panelWeather","panelCalendar","panelAction",
+        "homeSearch","screenSearchBar","islamicPage","panel","panelPrayer","panelDate","panelHijri","panelClock","panelWeather","panelCalendar","panelAction",
         "widgetActionsButton","widgetResizeMode","dockColumns","dock","dockRows","dockPages","dockHeight","dockCorner","dockOpacity","dockColor","dockShadow","dockIndicator","dockSearch","dockDrawer",
         "drawerColumns","drawerOpacity","drawerColor","drawerRemember","drawerClose","hideTabbed","frequent","frequentDivider","searchHidden","hideIconPacks",
         "drawerBlur","drawerLegacyBackdrop","drawerOverscroll","autoAddApps","iconSize","labelSize","labelLines","labelColor","labelShadow",
@@ -118,7 +118,7 @@ object Store {
             require((0 until array.length()).all { array.optJSONObject(it) != null })
             if (name == "locations") array.objects().forEach(::decodePlace)
             if (name == "home") array.objects().forEach {
-                require(it.optString("id").isNotBlank() && it.optString("kind") in listOf("app", "dock", "folder", "widget", "action"))
+                require(it.optString("id").isNotBlank() && it.optString("kind") in listOf("app", "dock", "folder", "widget", "action", "web_shortcut"))
                 if (it.optString("kind") == "widget") {
                     if (!it.has("width")) it.put("width", 2)
                     if (!it.has("height")) it.put("height", 2)
@@ -141,6 +141,19 @@ object Store {
         }
     }
 
+    @Synchronized internal fun importPoco(layout: PocoLayout.Import) {
+        val previous = settings()
+        val updated = JSONObject(previous.toString())
+        layout.settings.forEach { (name, value) -> updated.put(name, value) }
+        save(updated)
+        try {
+            writeSections("home" to layout.home, "widgets" to JSONArray())
+        } catch (failure: Exception) {
+            save(previous)
+            throw failure
+        }
+    }
+
     fun layoutSnapshot(): JSONObject {
         val backup = backup()
         val options = JSONObject()
@@ -157,7 +170,7 @@ object Store {
         val tabs = profile.getJSONArray("tabs")
         require(home.length() <= 8192 && tabs.length() <= 8192)
         require(home.objects().size == home.length() && tabs.objects().size == tabs.length())
-        require(home.objects().all { it.optString("id").isNotEmpty() && it.optString("kind") in listOf("app","dock","folder","widget","action") })
+        require(home.objects().all { it.optString("id").isNotEmpty() && it.optString("kind") in listOf("app","dock","folder","widget","action","web_shortcut") })
         val original = settings()
         val updated = JSONObject(original.toString())
         layoutKeys.forEach { key -> if (configuration.has(key)) updated.put(key,configuration.get(key)) else updated.remove(key) }

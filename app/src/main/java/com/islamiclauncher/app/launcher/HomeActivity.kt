@@ -92,7 +92,22 @@ class HomeActivity : BaseActivity() {
     private val panelViews = java.util.WeakHashMap<TextView, Int>()
     private var pagerAnimation: android.animation.ValueAnimator? = null
     private var drawerRefresh: (() -> Unit)? = null
+    private var importedTargets = emptyMap<String, JSONObject>()
     private var layoutCache = emptyList<JSONObject>()
+        set(value) {
+            field = value
+            importedTargets = buildMap {
+                value.forEach { item ->
+                    val key = item.optString("key")
+                    if (key.startsWith("import:") || key.startsWith("web:")) put(key, item)
+                    item.optJSONObject("memberTargets")?.let { targets ->
+                        targets.keys().forEach { member ->
+                            targets.optJSONObject(member)?.let { put(member, it) }
+                        }
+                    }
+                }
+            }
+        }
     private var settingsSnapshot = ""
     private var appIndex = emptyMap<String, App>()
     private var iconPacks = emptySet<String>()
@@ -413,7 +428,8 @@ class HomeActivity : BaseActivity() {
         return icon
     }
 
-    private fun loadInto(view: ImageView, key: String) {
+    private fun loadInto(view: ImageView, targetKey: String) {
+        val key = importedApp(targetKey)?.key ?: targetKey
         val cached = icons.get(key)
         view.tag = key
         if (cached != null) {
@@ -511,7 +527,20 @@ class HomeActivity : BaseActivity() {
         }
     }
     private fun tabs() = Store.array("tabs").objects()
+    private fun importedApp(key: String): App? {
+        val target = importedTargets[key]?.takeIf { key.startsWith("import:") } ?: return null
+        appIndex[target.optString("appKey")]?.let { return it }
+        val pkg = target.optString("appPackage")
+        val title = target.optString("title")
+        val candidates = if (pkg.isEmpty()) apps.filter { it.name.equals(title, true) }
+            else apps.filter { it.info.componentName.packageName == pkg }
+        return PocoLayout.matchApp(candidates.map {
+            PocoLayout.App(it.key, it.name, it.info.componentName.packageName)
+        }, title, pkg)?.let { appIndex[it.key] }
+    }
+
     private fun appName(key: String): String {
+        importedTargets[key]?.optString("title")?.takeIf(String::isNotBlank)?.let { return it }
         if (key == centerKey) return getString(R.string.center)
         if (key.startsWith("action:")) return actionLabels()[key.substringAfter(':')].orEmpty()
         val app = appIndex[key]
@@ -534,23 +563,48 @@ class HomeActivity : BaseActivity() {
     private fun targetApp(key: String) {
         if (key == centerKey) { center(); return }
         if (key.startsWith("action:")) { performLauncherAction(key.substringAfter(':')); return }
-        val selected = appIndex[key]
+        val imported = importedTargets[key]
+        if (key.startsWith("web:") && imported != null) { openWebShortcut(imported); return }
+        if (imported?.optString("appPackage") == packageName) { settings(); return }
+        val selected = importedApp(key) ?: appIndex[key]
         if (selected == null) {
             message(tr("App is unavailable", "Приложение недоступно", "Барнома дастнорас аст"))
             return
         }
+        val launchKey = selected.key
         val start = {
             try {
                 val options = if (Store.bool("launchAnimation") && Store.int("animation", 180) > 0)
                     ActivityOptions.makeCustomAnimation(this, R.anim.launch_enter, R.anim.launch_exit).toBundle() else null
                 appsApi.startMainActivity(selected.info.componentName, selected.info.user, null, options)
-                lastApp = key
-                val uses = Store.runtime.getInt("uses_$key", 0)
-                Store.runtime.edit().putInt("uses_$key", uses + 1).apply()
+                lastApp = launchKey
+                val uses = Store.runtime.getInt("uses_$launchKey", 0)
+                Store.runtime.edit().putInt("uses_$launchKey", uses + 1).apply()
             } catch (_: Exception) { message(tr("Could not launch the app", "Не удалось открыть приложение", "Кушодани барнома муяссар нашуд")) }
             Unit
         }
-        if (Store.bool("lock_$key") && (unlockUntil[key] ?: -1L) < SystemClock.elapsedRealtime()) authenticate(key, start) else start()
+        if (Store.bool("lock_$launchKey") && (unlockUntil[launchKey] ?: -1L) < SystemClock.elapsedRealtime()) authenticate(launchKey, start) else start()
+    }
+
+    private fun openWebShortcut(target: JSONObject) {
+        val url = PocoLayout.webUrl(target.optString("url"))
+        if (url == null) {
+            message(tr("Link unavailable", "Адрес ссылки недоступен", "Суроғаи пайванд дастнорас аст"))
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+        val browser = target.optString("browserPackage")
+        if (browser.isNotBlank()) {
+            try {
+                startActivity(Intent(intent).setPackage(browser))
+                return
+            } catch (_: android.content.ActivityNotFoundException) {
+                // The selected browser cannot handle this link on this device.
+            } catch (_: SecurityException) {
+                // Use Android's normal browser dispatch if the activity is inaccessible.
+            }
+        }
+        openSystem(intent)
     }
 
     private fun authenticate(key: String, action: () -> Unit) {
@@ -913,10 +967,14 @@ class HomeActivity : BaseActivity() {
         val rows = Store.int("homeRows", 5).coerceIn(2, 10)
         val grid = GridLayout(this).apply { columnCount = columns; alignmentMode = GridLayout.ALIGN_BOUNDS }
         val items = layoutCache.filter { it.optInt("page") == targetPage && it.optString("kind") != "dock" }
-        items.take(columns * rows).forEach { item ->
+        val positioned = items.any { it.has("row") && it.has("col") }
+        val positions = if (positioned) PocoLayout.positions(items, rows, columns) else emptyMap()
+        val tileHeight = dp(Store.int("iconSize", 44).coerceIn(24, 68) + 38)
+        if (positioned) grid.rowCount = rows
+        fun addCell(item: JSONObject, cell: PocoLayout.Cell?) {
             val kind = item.optString("kind")
-            val height = if (kind == "widget") item.optInt("height", 2).coerceIn(1, 5) else 1
-            val span = if (kind == "widget") item.optInt("width", columns).coerceIn(1, columns) else 1
+            val height = cell?.height ?: if (kind == "widget") item.optInt("height", 2).coerceIn(1, 5) else 1
+            val span = cell?.width ?: if (kind == "widget") item.optInt("width", columns).coerceIn(1, columns) else 1
             val view = when (kind) {
                 "widget" -> hosted(item, span, height)
                 "folder" -> folderTile(item)
@@ -924,9 +982,9 @@ class HomeActivity : BaseActivity() {
             }
             grid.addView(view, GridLayout.LayoutParams().apply {
                 width = 0
-                this.height = dp((Store.int("iconSize", 44).coerceIn(24, 68) + 38) * height)
-                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, span, span.toFloat())
-                rowSpec = GridLayout.spec(GridLayout.UNDEFINED, height)
+                this.height = tileHeight * height + if (cell == null) 0 else dp(1) * 2 * (height - 1)
+                columnSpec = GridLayout.spec(cell?.col ?: GridLayout.UNDEFINED, span, span.toFloat())
+                rowSpec = GridLayout.spec(cell?.row ?: GridLayout.UNDEFINED, height)
                 setGravity(Gravity.FILL)
                 setMargins(dp(2), dp(1), dp(2), dp(1))
             })
@@ -935,6 +993,21 @@ class HomeActivity : BaseActivity() {
                 drawerDropZones[view] = DrawerDropZone(targetPage, item = item)
             }
         }
+        if (positioned) {
+            val starts = positions.entries.associateBy { (_, cell) -> cell.row * columns + cell.col }
+            val occupied = positions.values.flatMap { it.indices(columns) }.toSet()
+            for (index in 0 until rows * columns) {
+                val entry = starts[index]
+                if (entry != null) addCell(items[entry.key], entry.value)
+                else if (index !in occupied) grid.addView(View(this).apply {
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, GridLayout.LayoutParams(GridLayout.spec(index / columns), GridLayout.spec(index % columns, 1, 1f)).apply {
+                    width = 0
+                    height = tileHeight
+                    setMargins(dp(2), dp(1), dp(2), dp(1))
+                })
+            }
+        } else items.take(columns * rows).forEach { addCell(it, null) }
         if (!locked()) drawerDropZones[body] = DrawerDropZone(targetPage)
         body.addView(grid, LinearLayout.LayoutParams(-1, -2))
         body.setOnLongClickListener { homeMenu(); true }
@@ -1457,6 +1530,8 @@ class HomeActivity : BaseActivity() {
             label = tr("Folder", "Папка", "Ҷузвдон")
             next = JSONObject().put("id", UUID.randomUUID().toString()).put("kind", "folder")
                 .put("page", zone.page).put("folder", true).put("name", label).put("members", JSONArray(listOf(target, key)))
+            preserveMemberTargets(next, listOf(target, key))
+            for (coordinate in listOf("row", "col")) next.put(coordinate, current.opt(coordinate))
         }
         saveItems(rows.map { if (it.optString("id") == id) next else it })
         feedback(tr("Added to folder: $label", "Добавлено в папку: $label", "Ба ҷузвдон илова шуд: $label"))
@@ -1499,18 +1574,25 @@ class HomeActivity : BaseActivity() {
 
     private fun tile(key: String, item: JSONObject? = null): View {
         val label = appName(key)
+        val web = key.startsWith("web:") && importedTargets.containsKey(key)
         val view = column().apply {
             gravity = Gravity.CENTER
             isFocusable = true
             isClickable = true
             tag = key
-            contentDescription = label
+            contentDescription = if (web) label + ", " + tr("Web shortcut", "Веб-ярлык", "Миёнбури веб") else label
+            if (web) accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            }
             setPadding(dp(2), dp(4), dp(2), dp(2))
             background = ripple()
             setOnClickListener { targetApp(key) }
             setOnLongClickListener { appMenu(key, item); true }
         }
-        val app = appIndex[key]
+        val app = importedApp(key) ?: appIndex[key]
         val image = ImageView(this).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -1804,8 +1886,18 @@ class HomeActivity : BaseActivity() {
         val target = if (dock) dockPage else page.coerceAtLeast(0)
         val all = itemRows()
         if (!available(all, key, target, dock)) return false
-        val kind = if (dock) "dock" else if (key.startsWith("action:")) "action" else "app"
-        saveItems(all + JSONObject().put("id", UUID.randomUUID().toString()).put("kind", kind).put("page", target).put("key", key))
+        val kind = when {
+            dock -> "dock"
+            key.startsWith("action:") -> "action"
+            key.startsWith("web:") -> "web_shortcut"
+            else -> "app"
+        }
+        val item = JSONObject(importedTargets[key]?.toString() ?: "{}").apply {
+            remove("row")
+            remove("col")
+            put("id", UUID.randomUUID().toString()).put("kind", kind).put("page", target).put("key", key)
+        }
+        saveItems(all + item)
         placementFeedback(appName(key), target, dock, moving = false)
         return true
     }
@@ -1835,7 +1927,11 @@ class HomeActivity : BaseActivity() {
                 render()
                 editMembers(folder) { saveGroup(it, true) }
             } else {
-                saveItems(itemRows().filterNot { it.optString("id") in sources } + folder)
+                preserveMemberTargets(folder, initial)
+                val rows = itemRows()
+                val anchor = rows.firstOrNull { it.optString("id") in sources }
+                for (coordinate in listOf("row", "col")) folder.put(coordinate, anchor?.opt(coordinate))
+                saveItems(rows.filterNot { it.optString("id") in sources } + folder)
                 if (initial.isEmpty()) editMembers(folder) { saveGroup(it, false) }
             }
         }
@@ -1898,7 +1994,8 @@ class HomeActivity : BaseActivity() {
         body.addView(title, LinearLayout.LayoutParams(-1, -2))
         val entries = members(folder)
         val width = (availableWidth * .90f).toInt()
-        val columns = if (width >= dp(480) && resources.configuration.fontScale <= 1.3f) 4 else 3
+        val columns = folder.optInt("folderColumns").takeIf { it in 2..4 }
+            ?: if (width >= dp(480) && resources.configuration.fontScale <= 1.3f) 4 else 3
         val tileHeight = dp(Store.int("iconSize",44).coerceIn(24,68)+40)
         entries.chunked(columns).forEach { items ->
             val appRow = row().apply { gravity = Gravity.TOP }
@@ -2316,7 +2413,14 @@ class HomeActivity : BaseActivity() {
             val to = all.indexOfFirst { it.optString("id") == before && location(it, target, dock) }
             if (to < 0 || from == to) return false
             val reordered = all.toMutableList()
-            java.util.Collections.swap(reordered, from, to)
+            val fromItem = JSONObject(all[from].toString())
+            val toItem = JSONObject(all[to].toString())
+            for (coordinate in listOf("row", "col")) {
+                fromItem.put(coordinate, all[to].opt(coordinate))
+                toItem.put(coordinate, all[from].opt(coordinate))
+            }
+            reordered[from] = toItem
+            reordered[to] = fromItem
             saveItems(reordered)
             feedback(tr("Position updated", "Позиция изменена", "Ҷой иваз шуд"))
             return true
@@ -2327,9 +2431,13 @@ class HomeActivity : BaseActivity() {
             dock -> "dock"
             source.optString("kind") != "dock" -> source.optString("kind")
             key.startsWith("action:") -> "action"
+            key.startsWith("web:") -> "web_shortcut"
             else -> "app"
         }
-        val updated = JSONObject(source.toString()).put("page", target).put("kind", targetKind)
+        val updated = JSONObject(source.toString()).put("page", target).put("kind", targetKind).apply {
+            remove("row")
+            remove("col")
+        }
         val place = rows.indexOfFirst { before != null && it.optString("id") == before }
         rows.add(if (place < 0) rows.size else place, updated)
         saveItems(rows)
@@ -2359,6 +2467,10 @@ class HomeActivity : BaseActivity() {
         val to = same.getOrNull(from + direction)
         if (from < 0 || to == null) {
             feedback(tr("No position in this direction", "В этом направлении нет позиции", "Дар ин самт ҷой нест"))
+            return
+        }
+        if (rows[same[from]].has("row") || rows[to].has("row")) {
+            move(item, item.optInt("page"), item.optString("kind") == "dock", before = rows[to].optString("id"))
             return
         }
         java.util.Collections.swap(rows, same[from], to)
@@ -2421,10 +2533,17 @@ class HomeActivity : BaseActivity() {
         }
     }
 
+    private fun preserveMemberTargets(folder: JSONObject, keys: List<String>) {
+        val targets = folder.optJSONObject("memberTargets") ?: JSONObject()
+        keys.forEach { key -> importedTargets[key]?.let { targets.put(key, it) } }
+        if (targets.length() > 0) folder.put("memberTargets", targets)
+    }
+
     private fun addToFolder(source: JSONObject, folder: JSONObject) {
         val key = source.optString("key")
         val previous = members(folder)
         val updated = JSONObject(folder.toString()).put("members", JSONArray((previous + key).distinct()))
+        preserveMemberTargets(updated, listOf(key))
         val rows = itemRows().filterNot { it.optString("id") == source.optString("id") }
         saveItems(rows.map { if (it.optString("id") == folder.optString("id")) updated else it })
         val label = folder.optString("name")
@@ -2499,7 +2618,9 @@ class HomeActivity : BaseActivity() {
             }
             saveItems(current + item)
         } else {
-            listOf("id", "page", "width", "height").forEach { name -> item.put(name, original.get(name)) }
+            listOf("id", "page", "width", "height", "row", "col").forEach { name ->
+                if (original.has(name)) item.put(name, original.get(name))
+            }
             saveItems(current.map { if (it.optString("id") == original.optString("id")) item else it })
         }
     }

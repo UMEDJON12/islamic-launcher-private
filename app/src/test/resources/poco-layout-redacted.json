@@ -1,0 +1,1144 @@
+{
+  "launcher": "POCO Launcher",
+  "status": "complete",
+  "page_count": 4,
+  "grid": {
+    "rows": 9,
+    "columns": 5
+  },
+  "index_base": 1,
+  "dock": [
+    {
+      "row": 1,
+      "column": 1,
+      "type": "app",
+      "label": "app 1",
+      "package": "example.dialer"
+    },
+    {
+      "row": 1,
+      "column": 2,
+      "type": "app",
+      "label": "app 2"
+    },
+    {
+      "row": 1,
+      "column": 3,
+      "type": "app",
+      "label": "app 3"
+    },
+    {
+      "row": 1,
+      "column": 4,
+      "type": "app",
+      "label": "app 4"
+    },
+    {
+      "row": 1,
+      "column": 5,
+      "type": "app",
+      "label": "app 5"
+    }
+  ],
+  "pages": [
+    {
+      "number": 1,
+      "items": [
+        {
+          "row": 1,
+          "column": 1,
+          "type": "widget",
+          "label": "widget 6",
+          "row_span": 2,
+          "column_span": 3
+        },
+        {
+          "row": 3,
+          "column": 1,
+          "type": "widget",
+          "label": "widget 7",
+          "row_span": 1,
+          "column_span": 4
+        },
+        {
+          "row": 4,
+          "column": 1,
+          "type": "widget",
+          "label": "widget 8",
+          "row_span": 2,
+          "column_span": 4
+        },
+        {
+          "row": 9,
+          "column": 1,
+          "type": "folder",
+          "label": "folder 9",
+          "grid_columns": 3,
+          "items": [
+            {
+              "row": 1,
+              "column": 1,
+              "order": 1,
+              "type": "app",
+              "label": "app 10"
+            },
+            {
+              "row": 1,
+              "column": 2,
+              "order": 2,
+              "type": "app",
+              "label": "app 11"
+            },
+            {
+              "row": 1,
+              "column": 3,
+              "order": 3,
+              "type": "app",
+              "label": "app 12"
+            },
+            {
+              "row": 2,
+              "column": 1,
+              "order": 4,
+              "type": "app",
+              "label": "app 13"
+            },
+            {
+              "row": 2,
+              "column": 2,
+              "order": 5,
+              "type": "app",
+              "label": "app 14"
+            },
+            {
+              "row": 2,
+              "column": 3,
+              "order": 6,
+              "type": "app",
+              "label": "app 15"
+            },
+            {
+              "row": 3,
+              "column": 1,
+              "order": 7,
+              "type": "app",
+              "label": "app 16"
+            },
+            {
+              "row": 3,
+              "column": 2,
+              "order": 8,
+              "type": "app",
+              "label": "app 17"
+            },
+            {
+              "row": 3,
+              "column": 3,
+              "order": 9,
+              "type": "app",
+              "label": "app 18"
+            },
+            {
+              "row": 4,
+              "column": 1,
+              "order": 10,
+              "type": "app",
+              "label": "app 19"
+            },
+            {
+              "row": 4,
+              "column": 2,
+              "order": 11,
+              "type": "app",
+              "label": "app 20"
+            },
+            {
+              "row": 4,
+              "column": 3,
+              "order": 12,
+              "type": "app",
+              "label": "app 21"
+            },
+            {
+              "row": 5,
+              "column": 1,
+              "order": 13,
+              "type": "app",
+              "label": "app 22"
+            },
+            {
+              "row": 5,
+              "column": 2,
+              "order": 14,
+              "type": "app",
+              "label": "app 23"
+            },
+            {
+              "row": 5,
+              "column": 3,
+              "order": 15,
+              "type": "app",
+              "label": "app 24"
+            },
+            {
+              "row": 6,
+              "column": 1,
+              "order": 16,
+              "type": "app",
+              "label": "app 25"
+            },
+            {
+              "row": 6,
+              "column": 2,
+              "order": 17,
+              "type": "app",
+              "label": "app 26"
+            },
+            {
+              "row": 6,
+              "column": 3,
+              "order": 18,
+              "type": "app",
+              "label": "app 27"
+            },
+            {
+              "row": 7,
+              "column": 1,
+              "order": 19,
+              "type": "app",
+              "label": "app 28"
+            },
+            {
+              "row": 7,
+              "column": 2,
+              "order": 20,
+              "type": "app",
+              "label": "app 29"
+            },
+            {
+              "row": 7,
+              "column": 3,
+              "order": 21,
+              "type": "app",
+              "label": "app 30"
+            },
+            {
+              "row": 8,
+              "column": 1,
+              "order": 22,
+              "type": "app",
+              "label": "app 31"
+            },
+            {
+              "row": 8,
+              "column": 2,
+              "order": 23,
+              "type": "app",
+              "label": "app 32"
+            },
+            {
+              "row": 8,
+              "column": 3,
+              "order": 24,
+              "type": "app",
+              "label": "app 33"
+            },
+            {
+              "row": 9,
+              "column": 1,
+              "order": 25,
+              "type": "app",
+              "label": "app 34"
+            },
+            {
+              "row": 9,
+              "column": 2,
+              "order": 26,
+              "type": "app",
+              "label": "app 35"
+            },
+            {
+              "row": 9,
+              "column": 3,
+              "order": 27,
+              "type": "app",
+              "label": "app 36"
+            },
+            {
+              "row": 10,
+              "column": 1,
+              "order": 28,
+              "type": "app",
+              "label": "app 37"
+            },
+            {
+              "row": 10,
+              "column": 2,
+              "order": 29,
+              "type": "app",
+              "label": "app 38"
+            },
+            {
+              "row": 10,
+              "column": 3,
+              "order": 30,
+              "type": "app",
+              "label": "app 39"
+            }
+          ]
+        },
+        {
+          "row": 9,
+          "column": 2,
+          "type": "folder",
+          "label": "folder 40",
+          "grid_columns": 3,
+          "items": [
+            {
+              "row": 1,
+              "column": 1,
+              "order": 1,
+              "type": "app",
+              "label": "app 41"
+            },
+            {
+              "row": 1,
+              "column": 2,
+              "order": 2,
+              "type": "app",
+              "label": "app 42"
+            },
+            {
+              "row": 1,
+              "column": 3,
+              "order": 3,
+              "type": "app",
+              "label": "app 43"
+            },
+            {
+              "row": 2,
+              "column": 1,
+              "order": 4,
+              "type": "app",
+              "label": "app 44"
+            },
+            {
+              "row": 2,
+              "column": 2,
+              "order": 5,
+              "type": "app",
+              "label": "app 45"
+            },
+            {
+              "row": 2,
+              "column": 3,
+              "order": 6,
+              "type": "app",
+              "label": "app 46"
+            },
+            {
+              "row": 3,
+              "column": 1,
+              "order": 7,
+              "type": "app",
+              "label": "app 47"
+            }
+          ]
+        },
+        {
+          "row": 9,
+          "column": 3,
+          "type": "folder",
+          "label": "folder 48",
+          "grid_columns": 3,
+          "items": [
+            {
+              "row": 1,
+              "column": 1,
+              "order": 1,
+              "type": "app",
+              "label": "app 49"
+            },
+            {
+              "row": 1,
+              "column": 2,
+              "order": 2,
+              "type": "app",
+              "label": "app 50"
+            },
+            {
+              "row": 1,
+              "column": 3,
+              "order": 3,
+              "type": "app",
+              "label": "app 51"
+            },
+            {
+              "row": 2,
+              "column": 1,
+              "order": 4,
+              "type": "app",
+              "label": "app 52"
+            },
+            {
+              "row": 2,
+              "column": 2,
+              "order": 5,
+              "type": "app",
+              "label": "app 53"
+            },
+            {
+              "row": 2,
+              "column": 3,
+              "order": 6,
+              "type": "app",
+              "label": "app 54"
+            },
+            {
+              "row": 3,
+              "column": 1,
+              "order": 7,
+              "type": "app",
+              "label": "app 55"
+            },
+            {
+              "row": 3,
+              "column": 2,
+              "order": 8,
+              "type": "app",
+              "label": "app 56"
+            },
+            {
+              "row": 3,
+              "column": 3,
+              "order": 9,
+              "type": "app",
+              "label": "app 57"
+            },
+            {
+              "row": 4,
+              "column": 1,
+              "order": 10,
+              "type": "app",
+              "label": "app 58"
+            },
+            {
+              "row": 4,
+              "column": 2,
+              "order": 11,
+              "type": "app",
+              "label": "app 59"
+            }
+          ]
+        },
+        {
+          "row": 9,
+          "column": 4,
+          "type": "folder",
+          "label": "folder 60",
+          "grid_columns": 3,
+          "items": [
+            {
+              "row": 1,
+              "column": 1,
+              "order": 1,
+              "type": "web_shortcut",
+              "label": "web_shortcut 61",
+              "url": "https://example.com/shortcut/61",
+              "browser": {
+                "name": "Chrome",
+                "package": "com.android.chrome"
+              }
+            },
+            {
+              "row": 1,
+              "column": 2,
+              "order": 2,
+              "type": "web_shortcut",
+              "label": "web_shortcut 62",
+              "url": "https://example.com/shortcut/62",
+              "browser": {
+                "name": "Chrome",
+                "package": "com.android.chrome"
+              }
+            },
+            {
+              "row": 1,
+              "column": 3,
+              "order": 3,
+              "type": "web_shortcut",
+              "label": "web_shortcut 63",
+              "url": "https://example.com/shortcut/63",
+              "browser": {
+                "name": "Chrome",
+                "package": "com.android.chrome"
+              }
+            },
+            {
+              "row": 2,
+              "column": 1,
+              "order": 4,
+              "type": "web_shortcut",
+              "label": "web_shortcut 64",
+              "url": "https://example.com/shortcut/64",
+              "browser": {
+                "name": "Chrome",
+                "package": "com.android.chrome"
+              }
+            },
+            {
+              "row": 2,
+              "column": 2,
+              "order": 5,
+              "type": "web_shortcut",
+              "label": "web_shortcut 65",
+              "url": "https://example.com/shortcut/65",
+              "browser": {
+                "name": "Chrome",
+                "package": "com.android.chrome"
+              }
+            },
+            {
+              "row": 2,
+              "column": 3,
+              "order": 6,
+              "type": "web_shortcut",
+              "label": "web_shortcut 66",
+              "url": "https://example.com/shortcut/66",
+              "browser": {
+                "name": "Chrome",
+                "package": "com.android.chrome"
+              }
+            },
+            {
+              "row": 3,
+              "column": 1,
+              "order": 7,
+              "type": "web_shortcut",
+              "label": "web_shortcut 67",
+              "url": "https://example.com/shortcut/67",
+              "browser": {
+                "name": "Chrome",
+                "package": "com.android.chrome"
+              }
+            },
+            {
+              "row": 3,
+              "column": 2,
+              "order": 8,
+              "type": "web_shortcut",
+              "label": "web_shortcut 68",
+              "url": "https://example.com/shortcut/68",
+              "browser": {
+                "name": "Chrome",
+                "package": "com.android.chrome"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "items": [
+        {
+          "row": 1,
+          "column": 1,
+          "type": "app",
+          "label": "app 69"
+        },
+        {
+          "row": 1,
+          "column": 2,
+          "type": "app",
+          "label": "app 70"
+        },
+        {
+          "row": 1,
+          "column": 3,
+          "type": "app",
+          "label": "app 71"
+        },
+        {
+          "row": 1,
+          "column": 4,
+          "type": "app",
+          "label": "app 72"
+        },
+        {
+          "row": 1,
+          "column": 5,
+          "type": "web_shortcut",
+          "label": "web_shortcut 73",
+          "url": "https://example.com/shortcut/73",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 2,
+          "column": 1,
+          "type": "app",
+          "label": "app 74"
+        },
+        {
+          "row": 2,
+          "column": 2,
+          "type": "app",
+          "label": "app 75"
+        },
+        {
+          "row": 2,
+          "column": 3,
+          "type": "web_shortcut",
+          "label": "web_shortcut 76",
+          "url": "https://example.com/shortcut/76",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 2,
+          "column": 4,
+          "type": "app",
+          "label": "app 77"
+        },
+        {
+          "row": 2,
+          "column": 5,
+          "type": "web_shortcut",
+          "label": "web_shortcut 78",
+          "url": "https://example.com/shortcut/78",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 3,
+          "column": 1,
+          "type": "app",
+          "label": "app 79"
+        },
+        {
+          "row": 3,
+          "column": 2,
+          "type": "app",
+          "label": "app 80"
+        },
+        {
+          "row": 3,
+          "column": 3,
+          "type": "app",
+          "label": "app 81"
+        },
+        {
+          "row": 3,
+          "column": 4,
+          "type": "app",
+          "label": "app 82"
+        },
+        {
+          "row": 3,
+          "column": 5,
+          "type": "app",
+          "label": "app 83"
+        },
+        {
+          "row": 4,
+          "column": 1,
+          "type": "web_shortcut",
+          "label": "web_shortcut 84",
+          "url": "https://example.com/shortcut/84",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 4,
+          "column": 2,
+          "type": "app",
+          "label": "app 85"
+        },
+        {
+          "row": 4,
+          "column": 3,
+          "type": "app",
+          "label": "app 86"
+        },
+        {
+          "row": 4,
+          "column": 4,
+          "type": "app",
+          "label": "app 87"
+        },
+        {
+          "row": 4,
+          "column": 5,
+          "type": "app",
+          "label": "app 88"
+        },
+        {
+          "row": 5,
+          "column": 1,
+          "type": "app",
+          "label": "app 89"
+        },
+        {
+          "row": 5,
+          "column": 2,
+          "type": "app",
+          "label": "app 90"
+        },
+        {
+          "row": 5,
+          "column": 3,
+          "type": "app",
+          "label": "app 91"
+        },
+        {
+          "row": 5,
+          "column": 4,
+          "type": "app",
+          "label": "app 92"
+        },
+        {
+          "row": 5,
+          "column": 5,
+          "type": "app",
+          "label": "app 93"
+        },
+        {
+          "row": 6,
+          "column": 1,
+          "type": "web_shortcut",
+          "label": "web_shortcut 94",
+          "url": "https://example.com/shortcut/94",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 6,
+          "column": 2,
+          "type": "app",
+          "label": "app 95"
+        },
+        {
+          "row": 6,
+          "column": 3,
+          "type": "app",
+          "label": "app 96"
+        },
+        {
+          "row": 6,
+          "column": 4,
+          "type": "app",
+          "label": "app 97"
+        },
+        {
+          "row": 6,
+          "column": 5,
+          "type": "app",
+          "label": "app 98"
+        },
+        {
+          "row": 7,
+          "column": 1,
+          "type": "app",
+          "label": "app 99"
+        },
+        {
+          "row": 7,
+          "column": 2,
+          "type": "web_shortcut",
+          "label": "web_shortcut 100",
+          "url": "https://example.com/shortcut/100",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 7,
+          "column": 3,
+          "type": "web_shortcut",
+          "label": "web_shortcut 101",
+          "url": "https://example.com/shortcut/101",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 7,
+          "column": 4,
+          "type": "app",
+          "label": "app 102"
+        },
+        {
+          "row": 7,
+          "column": 5,
+          "type": "web_shortcut",
+          "label": "web_shortcut 103",
+          "url": "https://example.com/shortcut/103",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 8,
+          "column": 1,
+          "type": "app",
+          "label": "app 104"
+        },
+        {
+          "row": 8,
+          "column": 2,
+          "type": "app",
+          "label": "app 105"
+        },
+        {
+          "row": 8,
+          "column": 3,
+          "type": "app",
+          "label": "app 106"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "items": [
+        {
+          "row": 1,
+          "column": 1,
+          "type": "app",
+          "label": "app 107"
+        },
+        {
+          "row": 1,
+          "column": 2,
+          "type": "app",
+          "label": "app 108"
+        },
+        {
+          "row": 1,
+          "column": 3,
+          "type": "web_shortcut",
+          "label": "web_shortcut 109",
+          "url": "https://example.com/shortcut/109",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 1,
+          "column": 4,
+          "type": "web_shortcut",
+          "label": "web_shortcut 110",
+          "url": "https://example.com/shortcut/110",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 1,
+          "column": 5,
+          "type": "app",
+          "label": "app 111"
+        },
+        {
+          "row": 2,
+          "column": 1,
+          "type": "app",
+          "label": "app 112"
+        },
+        {
+          "row": 2,
+          "column": 2,
+          "type": "app",
+          "label": "app 113"
+        },
+        {
+          "row": 2,
+          "column": 3,
+          "type": "app",
+          "label": "app 114"
+        },
+        {
+          "row": 2,
+          "column": 4,
+          "type": "web_shortcut",
+          "label": "web_shortcut 115",
+          "url": "https://example.com/shortcut/115",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 2,
+          "column": 5,
+          "type": "web_shortcut",
+          "label": "web_shortcut 116",
+          "url": "https://example.com/shortcut/116",
+          "browser": {
+            "name": "Chrome",
+            "package": "com.android.chrome"
+          }
+        },
+        {
+          "row": 3,
+          "column": 1,
+          "type": "app",
+          "label": "app 117"
+        },
+        {
+          "row": 3,
+          "column": 2,
+          "type": "app",
+          "label": "app 118"
+        },
+        {
+          "row": 3,
+          "column": 4,
+          "type": "app",
+          "label": "app 119"
+        },
+        {
+          "row": 3,
+          "column": 5,
+          "type": "app",
+          "label": "app 120"
+        },
+        {
+          "row": 4,
+          "column": 1,
+          "type": "app",
+          "label": "app 121"
+        },
+        {
+          "row": 4,
+          "column": 2,
+          "type": "app",
+          "label": "app 122"
+        },
+        {
+          "row": 4,
+          "column": 3,
+          "type": "app",
+          "label": "app 123"
+        },
+        {
+          "row": 4,
+          "column": 4,
+          "type": "app",
+          "label": "app 124"
+        },
+        {
+          "row": 4,
+          "column": 5,
+          "type": "app",
+          "label": "app 125"
+        },
+        {
+          "row": 5,
+          "column": 1,
+          "type": "app",
+          "label": "app 126"
+        },
+        {
+          "row": 5,
+          "column": 2,
+          "type": "app",
+          "label": "app 127"
+        },
+        {
+          "row": 5,
+          "column": 3,
+          "type": "app",
+          "label": "app 128"
+        },
+        {
+          "row": 5,
+          "column": 4,
+          "type": "app",
+          "label": "app 129"
+        },
+        {
+          "row": 5,
+          "column": 5,
+          "type": "app",
+          "label": "app 130"
+        },
+        {
+          "row": 6,
+          "column": 1,
+          "type": "app",
+          "label": "app 131"
+        },
+        {
+          "row": 6,
+          "column": 2,
+          "type": "app",
+          "label": "app 132"
+        },
+        {
+          "row": 6,
+          "column": 3,
+          "type": "app",
+          "label": "app 133"
+        },
+        {
+          "row": 6,
+          "column": 4,
+          "type": "web_shortcut",
+          "label": "web_shortcut 134",
+          "url": "https://example.com/shortcut/134",
+          "browser": {
+            "name": "1DM+",
+            "package": "idm.internet.download.manager.plus"
+          }
+        },
+        {
+          "row": 6,
+          "column": 5,
+          "type": "app",
+          "label": "app 135"
+        },
+        {
+          "row": 7,
+          "column": 1,
+          "type": "app",
+          "label": "app 136"
+        },
+        {
+          "row": 7,
+          "column": 2,
+          "type": "app",
+          "label": "app 137"
+        },
+        {
+          "row": 7,
+          "column": 3,
+          "type": "app",
+          "label": "app 138"
+        },
+        {
+          "row": 7,
+          "column": 4,
+          "type": "app",
+          "label": "app 139"
+        },
+        {
+          "row": 7,
+          "column": 5,
+          "type": "app",
+          "label": "app 140"
+        },
+        {
+          "row": 8,
+          "column": 1,
+          "type": "app",
+          "label": "app 141"
+        },
+        {
+          "row": 8,
+          "column": 2,
+          "type": "app",
+          "label": "app 142"
+        },
+        {
+          "row": 8,
+          "column": 3,
+          "type": "app",
+          "label": "app 143"
+        },
+        {
+          "row": 8,
+          "column": 5,
+          "type": "app",
+          "label": "app 144"
+        },
+        {
+          "row": 9,
+          "column": 1,
+          "type": "app",
+          "label": "app 145"
+        },
+        {
+          "row": 9,
+          "column": 2,
+          "type": "app",
+          "label": "app 146"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "items": [
+        {
+          "row": 1,
+          "column": 1,
+          "type": "app",
+          "label": "app 147"
+        },
+        {
+          "row": 1,
+          "column": 2,
+          "type": "app",
+          "label": "app 148"
+        },
+        {
+          "row": 1,
+          "column": 3,
+          "type": "app",
+          "label": "app 149"
+        },
+        {
+          "row": 1,
+          "column": 4,
+          "type": "app",
+          "label": "app 150"
+        },
+        {
+          "row": 1,
+          "column": 5,
+          "type": "app",
+          "label": "app 151"
+        },
+        {
+          "row": 2,
+          "column": 1,
+          "type": "app",
+          "label": "app 152"
+        },
+        {
+          "row": 2,
+          "column": 2,
+          "type": "app",
+          "label": "app 153"
+        },
+        {
+          "row": 2,
+          "column": 3,
+          "type": "app",
+          "label": "app 154"
+        },
+        {
+          "row": 2,
+          "column": 4,
+          "type": "app",
+          "label": "app 155"
+        }
+      ]
+    }
+  ]
+}

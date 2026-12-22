@@ -11,8 +11,8 @@ android {
         applicationId = "com.islamiclauncher.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.0.5"
+        versionCode = 8
+        versionName = "1.0.6"
         resourceConfigurations.addAll(listOf("en", "ru", "tg"))
     }
     val keyFile = providers.environmentVariable("ISLAMIC_LAUNCHER_KEYSTORE")
@@ -42,5 +42,6 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
 kapt { arguments { arg("room.schemaLocation", file("schemas").path) } }

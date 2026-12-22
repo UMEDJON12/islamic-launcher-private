@@ -816,6 +816,36 @@ class SettingsActivity : BaseActivity() {
         Place(tr("Device location", "Местоположение устройства", "Макони дастгоҳ"), location.latitude, location.longitude, ZoneId.systemDefault()),
         Store.text("placeId").takeIf { it.isNotEmpty() && Store.bool("locationAuto") }, true)
 
+    private fun importPoco(snapshot: JSONObject) {
+        val launcher = getSystemService(android.content.pm.LauncherApps::class.java)
+        val users = getSystemService(UserManager::class.java)
+        val apps = users.userProfiles.sortedBy { it != android.os.Process.myUserHandle() }.flatMap { user ->
+            runCatching { launcher.getActivityList(null, user) }.getOrDefault(emptyList()).map {
+                val key = "${users.getSerialNumberForUser(user)}:${it.componentName.flattenToShortString()}"
+                PocoLayout.App(key, it.label.toString(), it.componentName.packageName)
+            }
+        }
+        val layout = PocoLayout.convert(snapshot, apps)
+        val prompt = if (layout.partial) tr(
+            "This snapshot is incomplete. Replace the current home screen and dock anyway?",
+            "Снимок неполный. Заменить текущий рабочий стол и док?",
+            "Нусха нопурра аст. Мизи корӣ ва лавҳаро иваз мекунед?"
+        ) else tr(
+            "Replace the current home screen and dock with the Poco layout?",
+            "Заменить текущий рабочий стол и док раскладкой Poco?",
+            "Мизи корӣ ва лавҳаро бо тарҳи Poco иваз мекунед?"
+        )
+        AlertDialog.Builder(this).setMessage(prompt)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                runCatching {
+                    Store.importPoco(layout)
+                    runCatching { android.appwidget.AppWidgetHost(this, 174).deleteHost() }
+                    message(tr("Poco layout imported", "Раскладка Poco импортирована", "Тарҳи Poco ворид шуд"))
+                }.onFailure { badFile() }
+            }.show()
+    }
+
     @Deprecated("Framework result callback")
     override fun onRequestPermissionsResult(request: Int, permissions: Array<out String>, result: IntArray) {
         super.onRequestPermissionsResult(request, permissions, result)
@@ -1218,6 +1248,10 @@ class SettingsActivity : BaseActivity() {
                     val input = data.data?.let { contentResolver.openInputStream(it) } ?: error("input")
                     val text = input.use { limited(it, 2097152).toString(Charsets.UTF_8) }
                     val profile = JSONObject(text)
+                    if (PocoLayout.identifies(profile)) {
+                        importPoco(profile)
+                        return
+                    }
                     confirm {
                         runCatching {
                             Silence.reconcile(this@SettingsActivity, true)
