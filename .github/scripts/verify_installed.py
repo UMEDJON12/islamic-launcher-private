@@ -20,8 +20,14 @@ def shell(*args):
 def ui(compressed=False):
     # Plain dump explicitly includes views marked unimportant for accessibility.
     flags = ["--compressed"] if compressed else []
-    shell("uiautomator", "dump", *flags, "/data/local/tmp/screen.xml")
-    root = ET.fromstring(adb("exec-out", "cat", "/data/local/tmp/screen.xml"))
+    path = "/data/local/tmp/screen.xml"
+    shell("rm", "-f", path)
+    status = shell("uiautomator", "dump", *flags, path)
+    if "dumped to" not in status:
+        # An in-progress window transition can leave UiAutomation with no root.
+        status = shell("uiautomator", "dump", *flags, path)
+        assert "dumped to" in status, status
+    root = ET.fromstring(adb("exec-out", "cat", path))
     nodes = {}
     for node in root.iter("node"):
         x, y, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
@@ -137,9 +143,19 @@ def check_returns():
     print("PASS widget, page, Back, Home and Recents")
 
 
-def check_profile():
+def launcher_settings():
     tap("Launcher settings")
     settings = ui()
+    if "Open app drawer" in settings:
+        # The initial dock may be replaced as the first inventory is applied.
+        tap("Launcher settings", settings)
+        settings = ui()
+    find("Accessibility", settings)
+    return settings
+
+
+def check_profile():
+    settings = launcher_settings()
     if "Backup and reset" not in settings:
         shell("input", "swipe", 520, 1900, 520, 450, 350)
         settings = ui()
@@ -184,9 +200,8 @@ def check():
     print("PASS center and prayer settings")
     back()
     shell("cmd", "notification", "allow_listener", HOME + "/.launcher.LauncherNotifications")
-    home = start(HOME + "/.launcher.HomeActivity")
-    tap("Launcher settings", home)
-    tap("Accessibility")
+    start(HOME + "/.launcher.HomeActivity")
+    tap("Accessibility", launcher_settings())
     state = ui()
     find("Notification access · granted · service connected", state)
     print("PASS notification listener granted and connected")
