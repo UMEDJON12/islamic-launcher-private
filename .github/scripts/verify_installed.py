@@ -56,7 +56,10 @@ def hold(label):
 
 
 def start(component):
-    assert "Status: ok" in shell("am", "start", "-W", "-n", component)
+    # Start with the same base intent as LauncherApps.startMainActivity. A bare
+    # explicit intent can leave a second copy underneath the launcher entry.
+    assert "Status: ok" in shell("am", "start", "-W", "-a", "android.intent.action.MAIN",
+                                 "-c", "android.intent.category.LAUNCHER", "-n", component)
     screen = ui()
     if "Skip setup" in screen:
         tap("Skip setup", screen)
@@ -125,8 +128,9 @@ def check_returns():
     shell("logcat", "-b", "main", "-c")
     for key in ("BACK", "HOME"):
         tap("Open app drawer", home)
-        tap("Muslim TJ")
+        tap("Muslim TJ", ui(compressed=True))
         find("Prayer schedule")
+        print("Testing", key, "from", shell("dumpsys window | grep mCurrentFocus"))
         shell("input", "keyevent", key)
         home = ui()
         find("Page 2 of 2", home)
@@ -164,11 +168,13 @@ def check_profile():
     tap("Save")
     tap("Import profile")
     picker = ui()
-    if "TJ-Launcher-profile.json" not in picker:
+    if not any(name.startswith("TJ-Launcher-profile") for name in picker):
         tap("Show roots", picker)
         tap("Downloads")
         picker = ui()
-    tap("TJ-Launcher-profile.json", picker)
+    profile = next((name for name in picker if name.startswith("TJ-Launcher-profile")), None)
+    assert profile, picker
+    tap(profile, picker)
     tap("OK")
     find("Undo last import")
     print("PASS export and reimport of JSON profile")
@@ -199,6 +205,7 @@ def check():
         find(title, options)
     print("PASS center and prayer settings")
     back()
+    shell("am", "force-stop", CENTER)  # End the independent test task before widget setup.
     shell("cmd", "notification", "allow_listener", HOME + "/.launcher.LauncherNotifications")
     start(HOME + "/.launcher.HomeActivity")
     tap("Accessibility", launcher_settings())
@@ -241,8 +248,10 @@ def check():
         "com.android.settings" in shell("dumpsys window | grep mCurrentFocus")
     print("PASS direct system app info")
     back()
-    check_returns()
     check_profile()
+    back()
+    back()
+    check_returns()
     assert "Process: " + HOME + "," not in shell("logcat -d -b crash")
 
 
