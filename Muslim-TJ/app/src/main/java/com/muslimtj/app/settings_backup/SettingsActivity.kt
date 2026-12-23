@@ -142,6 +142,9 @@ class SettingsActivity : BaseActivity() {
         islam.item("centerAppearance", R.drawable.ui_mosque, tr("Mosque themes and lock screen", "Темы мечетей и экран блокировки", "Мавзуъҳои масҷид ва экрани қулф"))
 
         val system = section(tr("System", "Система", "Система"), R.drawable.ui_settings)
+        system.iconRow(R.drawable.ui_next, tr("App updates", "Обновления приложения", "Навсозии барнома")) {
+            startActivity(Intent(this@SettingsActivity, com.muslimtj.app.updates.UpdatesActivity::class.java))
+        }.background = ripple()
         system.item("diagnostics", R.drawable.ui_settings, tr("Diagnostics", "Диагностика", "Ташхис"))
         system.item("permissions", R.drawable.ui_settings, tr("Android permissions", "Разрешения Android", "Иҷозатҳои Android"))
         system.item("backup", R.drawable.ui_book, tr("Backup and reset", "Резервная копия и сброс", "Нусхаи эҳтиётӣ ва барқарорӣ"))

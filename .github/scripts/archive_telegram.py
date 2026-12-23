@@ -49,7 +49,7 @@ def version(apk):
     return re.search(r"\bversionName='([^']+)'", package)[1]
 
 
-async def destination(client, chat_id, topic_id, app):
+async def forum(client, chat_id):
     # A StringSession has no entity cache. Resolve the private peer via dialogs.
     async for dialog in client.iter_dialogs():
         if dialog.id == chat_id:
@@ -66,18 +66,27 @@ async def destination(client, chat_id, topic_id, app):
         isinstance(m.participant, types.ChannelParticipantCreator) for m in members
     ):
         raise RuntimeError("Unexpected membership")
-    result = await client(functions.messages.GetForumTopicsByIDRequest(group, [topic_id]))
-    topic, = result.topics
-    if topic_id <= 1 or topic.id != topic_id or topic.title != app or topic.closed:
-        raise RuntimeError("Unexpected archive topic")
     return group
+
+
+async def topics(client, group):
+    result = await client(functions.messages.GetForumTopicsRequest(
+        peer=group, offset_date=None, offset_id=0, offset_topic=0, limit=100))
+    return [topic for topic in result.topics if isinstance(topic, types.ForumTopic)]
+
+
+async def destination(client, chat_id, title):
+    """Return the forum and the open topic named exactly like the app."""
+    group = await forum(client, chat_id)
+    found = [topic for topic in await topics(client, group) if topic.title == title and topic.id > 1]
+    if len(found) != 1 or found[0].closed:
+        raise RuntimeError("Unexpected archive topic")
+    return group, found[0].id
 
 
 async def main():
     logging.disable(logging.CRITICAL)
-    app = os.environ["APP_NAME"]
     chat_id = int(os.environ["TG_ARCHIVE_CHAT_ID"])
-    topic_id = int(os.environ["TG_ARCHIVE_TOPIC_ID"])
     apk, second, archive = release_files()
     label = f"TJ Launcher {version(apk)}"
     source_caption = f"{label} и Muslim TJ — исходный код и ключи"
@@ -92,26 +101,32 @@ async def main():
         await client.connect()
         if not await client.is_user_authorized():
             raise RuntimeError("Archive login expired")
-        await destination(client, chat_id, topic_id, app)
-        for path, mime, caption in (
-            (apk, "application/vnd.android.package-archive",
-             f'{html.escape(label)}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
-            (second, "application/vnd.android.package-archive",
+        launcher_title, muslim_title = "TJ Launcher", "Muslim TJ"
+        await destination(client, chat_id, launcher_title)
+        await destination(client, chat_id, muslim_title)
+        apk_type = "application/vnd.android.package-archive"
+        sends = (
+            (apk, apk_type, launcher_title, f'{html.escape(label)}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
+            (second, apk_type, muslim_title,
              f'Muslim TJ {html.escape(version(second))}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
-            (archive, "application/zip", html.escape(source_caption)),
-        ):
+            (archive, "application/zip", launcher_title, html.escape(source_caption)),
+            (archive, "application/zip", muslim_title, html.escape(source_caption)),
+        )
+        uploads = {}
+        for path, mime, title, caption in sends:
             filename = path.name.replace("-full-source.zip", "-Full-Source-PRIVATE.zip")
-            upload = await client.upload_file(str(path), file_name=filename)
+            if path not in uploads:
+                uploads[path] = await client.upload_file(str(path), file_name=filename)
             # Recheck access after the long upload, immediately before publishing.
-            group = await destination(client, chat_id, topic_id, app)
+            group, topic_id = await destination(client, chat_id, title)
             message = await client.send_file(
-                group, upload, force_document=True, mime_type=mime,
+                group, uploads[path], force_document=True, mime_type=mime,
                 attributes=[types.DocumentAttributeFilename(filename)],
                 caption=caption, parse_mode="html", reply_to=topic_id,
             )
             if not message or not message.document or message.document.size != path.stat().st_size:
                 raise RuntimeError("File delivery not confirmed")
-            print(f"Telegram delivery confirmed for {path.suffix}", flush=True)
+            print(f"Telegram delivery confirmed for {title} {path.suffix}", flush=True)
     finally:
         await client.disconnect()
 

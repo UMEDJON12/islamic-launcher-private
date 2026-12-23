@@ -13,6 +13,11 @@ on:
         required: false
         default: true
         type: boolean
+      create_public_draft:
+        description: "Create or refresh drafts in both public update repositories"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -71,7 +76,9 @@ jobs:
             cp "$project/app/build/outputs/apk/release/app-release.apk" "$file"
             "$bt/apksigner" verify --print-certs "$file" > "$RUNNER_TEMP/$project.cert"
             "$bt/aapt2" dump badging "$file" > "$RUNNER_TEMP/$project.info"
-            grep -F "package: name='$package' versionCode='1' versionName='$version'" "$RUNNER_TEMP/$project.info"
+            local code
+            code=$(awk -F'=' '/versionCode =/ {gsub(/ /, "", $2); print $2; exit}' "$project/app/build.gradle.kts")
+            grep -F "package: name='$package' versionCode='$code' versionName='$version'" "$RUNNER_TEMP/$project.info"
             grep -F "launchable-activity: name='$package." "$RUNNER_TEMP/$project.info"
           }
           build_project TJ-Launcher com.tjlauncher.app
@@ -79,6 +86,8 @@ jobs:
           ! grep -Eq 'LOCATION|SCHEDULE_EXACT_ALARM|ACCESS_NOTIFICATION_POLICY|FOREGROUND_SERVICE_MEDIA_PLAYBACK' "$RUNNER_TEMP/TJ-Launcher.info" || exit 1
           ! grep -q 'REQUEST_DELETE_PACKAGES' "$RUNNER_TEMP/Muslim-TJ.info" || exit 1
           test "$(grep -h 'certificate SHA-256 digest:' "$RUNNER_TEMP/"*.cert | sort -u | wc -l)" -eq 2
+          python3 -I .github/scripts/make_update_manifest.py TJ-Launcher com.tjlauncher.app "$RUNNER_TEMP/TJ-Launcher-$version.apk" "$RUNNER_TEMP/TJ-Launcher.cert" tj-launcher-updates "$RUNNER_TEMP/updates/TJ-Launcher"
+          python3 -I .github/scripts/make_update_manifest.py Muslim-TJ com.muslimtj.app "$RUNNER_TEMP/Muslim-TJ-$version.apk" "$RUNNER_TEMP/Muslim-TJ.cert" muslim-tj-updates "$RUNNER_TEMP/updates/Muslim-TJ"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
@@ -150,7 +159,6 @@ jobs:
         continue-on-error: true
         timeout-minutes: 8
         env:
-          APP_NAME: "Исламский лаунчер"
           VERIFIED_APK: ${{ runner.temp }}/TJ-Launcher-${{ steps.verify.outputs.version }}.apk
           SECOND_APK: ${{ runner.temp }}/Muslim-TJ-${{ steps.verify.outputs.version }}.apk
           SOURCE_DIR: ${{ runner.temp }}/private-backup
@@ -158,7 +166,6 @@ jobs:
           TG_ARCHIVE_API_HASH: ${{ secrets.TG_ARCHIVE_API_HASH }}
           TG_ARCHIVE_SESSION: ${{ secrets.TG_ARCHIVE_SESSION }}
           TG_ARCHIVE_CHAT_ID: ${{ secrets.TG_ARCHIVE_CHAT_ID }}
-          TG_ARCHIVE_TOPIC_ID: ${{ secrets.TG_ARCHIVE_TOPIC_ID }}
         run: '"$RUNNER_TEMP/tg-archive/bin/python" -I .github/scripts/archive_telegram.py'
 
       - name: Remove signing files and private backup
@@ -181,3 +188,34 @@ jobs:
             gh release create "$TAG" "${files[@]}" --draft --target "$GITHUB_SHA" --title "TJ Launcher и Muslim TJ $VERSION" --notes "Два независимых приложения. Для переноса настроек сначала экспортируйте профиль версии 1.0.11."
           fi
           gh release view "$TAG" --json url --jq .url | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Create or refresh public update drafts
+        if: ${{ inputs.create_public_draft }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+          VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Missing UPDATES_REPO_TOKEN (Contents: write on both update repositories)}"
+          publish() {
+            local project=$1 repo=UMEDJON12/$2 title=$3
+            local apk="$RUNNER_TEMP/$project-$VERSION.apk" manifest="$RUNNER_TEMP/updates/$project/update.json"
+            local tag notes id
+            tag=$(python3 -c 'import json,sys; print("v"+json.load(open(sys.argv[1]))["versionName"])' "$manifest")
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            notes=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["releaseNotesByLanguage"]["en"])' "$manifest")
+            [[ "$(gh api "repos/$repo" --jq '.visibility')" == public ]]
+            id=$(gh api --paginate "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id")
+            if [[ -z "$id" ]]; then
+              id=$(gh api --method POST "repos/$repo/releases" -f tag_name="$tag" -f name="$title $tag" -f body="$notes" -F draft=true --jq '.id')
+            fi
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh release upload "$tag" "$apk" "$manifest" --repo "$repo" --clobber
+            local url
+            url=$(gh api "repos/$repo/releases/$id" --jq 'select(.draft == true) | .html_url')
+            test -n "$url"
+            echo "[$title update draft $tag]($url)" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          publish TJ-Launcher tj-launcher-updates "TJ Launcher"
+          publish Muslim-TJ muslim-tj-updates "Muslim TJ"

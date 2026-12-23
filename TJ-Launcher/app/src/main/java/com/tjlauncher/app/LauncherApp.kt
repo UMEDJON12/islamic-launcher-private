@@ -10,5 +10,6 @@ class LauncherApp : Application() {
         Diagnostics.install(this)
         Store.initialize(this)
         Diagnostics.configure()
+        com.tjlauncher.app.updates.UpdateManager.schedule(this)
     }
 }
