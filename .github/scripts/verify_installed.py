@@ -70,7 +70,7 @@ def check():
     print("PASS side-by-side installation")
     widgets = shell("dumpsys", "appwidget")
     for provider in ("Next", "Strip", "Clock", "Compact", "Detail"):
-        assert CENTER + ".widgets." + provider + "Widget" in widgets, provider
+        assert (CENTER + ".widgets." + provider + "Widget" in widgets or CENTER + "/.widgets." + provider + "Widget" in widgets), provider
     print("PASS five registered widget providers")
     center = start(CENTER + "/.IslamicActivity")
     for title in ("Prayer schedule", "Dhikr", "Qibla compass", "Hijri calendar", "Moon and Hilal", "Settings"):
