@@ -30,10 +30,14 @@ open class BaseActivity : FragmentActivity() {
         "dark" -> true
         else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     }
+    protected open val darkThemeRes: Int get() = R.style.DarkTheme
+    protected open fun wallpaperAccent(): Int? =
+        if (Build.VERSION.SDK_INT >= 27) getSystemService(android.app.WallpaperManager::class.java)
+            ?.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)?.primaryColor?.toArgb() else null
+
     val palette: Palette get() {
         val accent = Store.text("accent").takeIf { it.isNotEmpty() }?.let { runCatching { Color.parseColor(it) }.getOrNull() }
-            ?: if (Build.VERSION.SDK_INT >= 27 && Store.bool("wallpaperColor")) getSystemService(android.app.WallpaperManager::class.java)
-                ?.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)?.primaryColor?.toArgb() else null
+            ?: if (Store.bool("wallpaperColor")) wallpaperAccent() else null
         return if (dark) Palette(0xff000000.toInt(), 0xff1c1c1e.toInt(), 0xfff2f2f2.toInt(), 0xffb0b0b0.toInt(), accent ?: 0xff91dfb7.toInt())
         else Palette(0xfff5f5f5.toInt(), 0xffffffff.toInt(), 0xff111111.toInt(), 0xff555555.toInt(), accent ?: 0xff116344.toInt())
     }
@@ -41,7 +45,7 @@ open class BaseActivity : FragmentActivity() {
     override fun attachBaseContext(newBase: Context) { super.attachBaseContext(newBase.localized()) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        if (dark) setTheme(R.style.DarkTheme)
+        if (dark) setTheme(darkThemeRes)
         super.onCreate(savedInstanceState)
         applyNavigationAppearance()
         activeLanguage = language().language

@@ -58,6 +58,7 @@ internal object Diagnostics {
     private val directory get() = File(app.filesDir, "diagnostics")
     private val current get() = File(directory, "diag_current.log")
     private val previous get() = File(directory, "diag_previous.log")
+    val enabled: Boolean get() = active
     val detailed: Boolean get() = active && verbose
 
     fun install(application: Application) {
@@ -149,12 +150,14 @@ internal object Diagnostics {
     private fun append(level: String, tag: String, message: String, detail: String?) {
         if (!active) return
         val extra = if (verbose && !detail.isNullOrBlank()) " | " + detail.take(5000).replace('\n', ' ') else ""
-        val line = "${time()} [$level] [$tag] ${message.take(20000)}$extra\n"
-        synchronized(lastEvents) {
-            if (lastEvents.size == 100) lastEvents.removeFirst()
-            lastEvents.addLast(line.trimEnd())
-        }
+        val instant = Instant.now()
         worker.execute {
+            if (!active || (extra.isNotEmpty() && !verbose)) return@execute
+            val line = "${clock.withZone(ZoneId.systemDefault()).format(instant)} [$level] [$tag] ${message.take(20000)}$extra\n"
+            synchronized(lastEvents) {
+                if (lastEvents.size == 100) lastEvents.removeFirst()
+                lastEvents.addLast(line.trimEnd())
+            }
             runCatching {
                 synchronized(journalLock) {
                     directory.mkdirs()

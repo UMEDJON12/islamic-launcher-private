@@ -34,7 +34,9 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
-        <activity android:name=".launcher.HomeActivity" android:exported="true" android:launchMode="singleTask" android:taskAffinity="com.tjlauncher.app.home">
+        <activity android:name=".launcher.HomeActivity" android:exported="true" android:launchMode="singleTask" android:taskAffinity="com.tjlauncher.app.home"
+            android:stateNotNeeded="true" android:configChanges="keyboard|keyboardHidden|navigation"
+            android:theme="@style/HomeTheme">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />

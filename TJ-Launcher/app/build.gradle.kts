@@ -15,6 +15,11 @@ android {
         versionName = "1.0.0"
         resourceConfigurations.addAll(listOf("en", "ru", "tg"))
     }
+    buildTypes.getByName("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    }
     val keyFile = providers.environmentVariable("TJ_LAUNCHER_KEYSTORE")
     if (keyFile.isPresent) {
         signingConfigs.create("production") {

@@ -56,6 +56,106 @@ def start(component):
     return screen
 
 
+def back():
+    shell("input", "keyevent", "BACK")
+    return ui()
+
+
+def check_drawer():
+    tap("Open app drawer")
+    screen = ui()
+    find("App drawer options", screen)
+    assert "Open app drawer" not in screen
+    home = back()
+    find("Open app drawer", home)
+    assert "App drawer options" not in home
+    shell("input", "swipe", 540, 2030, 540, 820, 260)
+    screen = ui()
+    find("App drawer options", screen)
+    tap("Search apps", screen)
+    shell("input", "text", "zzzzzzz")
+    find("No matches")
+    home = back()
+    if "App drawer options" in home:  # Some IMEs consume the first Back.
+        home = back()
+    tap("Open app drawer", home)
+    screen = ui()
+    find("Muslim TJ", screen)
+    assert "Open app drawer" not in screen and "zzzzzzz" not in screen
+    log = shell("logcat -d -s TJHomePerf:I")
+    print(log)
+    assert log.count("Drawer cached=true") >= 2
+    print("PASS repeated drawer, gesture, cleared query and isolated accessibility tree")
+
+
+def check_returns():
+    shell("cmd", "package", "set-home-activity", HOME + "/.launcher.HomeActivity")
+    shell("input", "keyevent", "HOME")
+    home = ui()
+    tap("Page 1 of 1", home)
+    tap("Add a page")
+    tap("Page 2 of 2")
+    tap("Add to home")
+    tap("Widget")
+    tap("Search apps and widgets")
+    shell("input", "text", "Muslim")
+    widgets = ui()
+    label = next((key for key in widgets if "Next prayer" in key), None)
+    assert label, widgets
+    tap(label, widgets)
+    options = ui()
+    if "Save widget" not in options:
+        for name in ("Create", "Allow", "Add", "Bind", "OK"):
+            if name in options:
+                tap(name, options)
+                break
+        options = ui()
+    tap("Save widget", options)
+    home = ui()
+    find("Next prayer", home)
+    pid = shell("pidof", HOME)
+    shell("logcat", "-c")
+    for key in ("BACK", "HOME"):
+        tap("Open app drawer", home)
+        tap("Muslim TJ")
+        find("Prayer schedule")
+        shell("input", "keyevent", key)
+        home = ui()
+        find("Page 2 of 2", home)
+        find("Next prayer", home)
+        assert "App drawer options" not in home
+        assert pid == shell("pidof", HOME)
+    shell("input", "keyevent", "APP_SWITCH")
+    ui()
+    shell("input", "keyevent", "HOME")
+    home = ui()
+    find("Next prayer", home)
+    assert pid == shell("pidof", HOME)
+    print(shell("logcat -d -s TJHomePerf:I"))
+    print("PASS widget, page, Back, Home and Recents")
+
+
+def check_profile():
+    tap("Launcher settings")
+    settings = ui()
+    if "Backup and reset" not in settings:
+        shell("input", "swipe", 520, 1900, 520, 450, 350)
+        settings = ui()
+    tap("Backup and reset", settings)
+    tap("Export profile")
+    tap("Save")
+    tap("Import profile")
+    picker = ui()
+    if "TJ-Launcher-profile.json" not in picker:
+        tap("Show roots", picker)
+        tap("Downloads")
+        picker = ui()
+    tap("TJ-Launcher-profile.json", picker)
+    tap("OK")
+    find("Undo last import")
+    print("PASS export and reimport of JSON profile")
+
+
 def check():
     assert os.getenv("GITHUB_ACTIONS") == "true" and adb("get-serialno").startswith("emulator-")
     print("Android API", shell("getprop", "ro.build.version.sdk"))
@@ -80,6 +180,7 @@ def check():
     for title in ("Prayer settings", "Locations", "Azan and alarms", "Automatic silence", "Reminders"):
         find(title, options)
     print("PASS center and prayer settings")
+    back()
     shell("cmd", "notification", "allow_listener", HOME + "/.launcher.LauncherNotifications")
     home = start(HOME + "/.launcher.HomeActivity")
     tap("Launcher settings", home)
@@ -88,9 +189,15 @@ def check():
     find("Notification access · granted · service connected", state)
     print("PASS notification listener granted and connected")
     shell("input", "keyevent", "BACK")
-    find("Launcher settings")
-    shell("input", "keyevent", "BACK")
-    tap("Open app drawer")
+    tap("App updates")
+    find("Notify about new versions")
+    assert "UpdateManager$UpdateJob" in shell("dumpsys", "jobscheduler", HOME)
+    print("PASS updates screen, notification switch and scheduled update job")
+    tap("Diagnostics", back())
+    tap("Enable diagnostics")
+    back()
+    back()
+    check_drawer()
     hold("Muslim TJ")
     tap("Add to folder")
     tap("New folder")
@@ -116,6 +223,10 @@ def check():
     assert "com.android.settings" in shell("dumpsys", "activity", "activities").split("mResumedActivity")[-1][:650] or \
         "com.android.settings" in shell("dumpsys window | grep mCurrentFocus")
     print("PASS direct system app info")
+    back()
+    check_returns()
+    check_profile()
+    assert "Process: " + HOME + "," not in shell("logcat -d -b crash")
 
 
 if __name__ == "__main__":

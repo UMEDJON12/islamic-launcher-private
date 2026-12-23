@@ -63,7 +63,7 @@ class HomeActivity : BaseActivity() {
     private var apps = emptyList<App>()
     private var homeLayer: LinearLayout? = null
     private var drawerLayer: FrameLayout? = null
-    private val root: View? get() = drawerLayer ?: homeLayer
+    private val root: View? get() = if (applications) drawerLayer else homeLayer
     // A drag belongs to this view, not to a transient drawer tile or page.
     private var launcherMount: FrameLayout? = null
     private val drawerDropZones = java.util.WeakHashMap<View, DrawerDropZone>()
@@ -116,7 +116,10 @@ class HomeActivity : BaseActivity() {
     private var drawerList: RecyclerView? = null
     private var closingDrawer = false
     private var dockContainer: LinearLayout? = null
-    private var drawerBackground: android.graphics.Bitmap? = null
+    private var drawerBackdrop: ImageView? = null
+    private var drawerSearch: EditText? = null
+    private var drawerStyle: List<Any?>? = null
+    private var refreshFrequent: (() -> Unit)? = null
     private var pagerAnimation: android.animation.ValueAnimator? = null
     private var drawerRefresh: (() -> Unit)? = null
     private var importedTargets = emptyMap<String, JSONObject>()
@@ -194,6 +197,8 @@ class HomeActivity : BaseActivity() {
         appsApi = getSystemService(LauncherApps::class.java)
         users = getSystemService(UserManager::class.java)
         host = AppWidgetHost(this, 174)
+        runCatching { host.startListening() }.onFailure { Diagnostics.failure("Widget start", it) }
+        observeWallpaper()
         widgetManager = AppWidgetManager.getInstance(this)
         pendingWidget = saved?.getInt("pendingWidget", -1) ?: -1
         reconnecting = saved?.getString("reconnecting")
@@ -220,7 +225,6 @@ class HomeActivity : BaseActivity() {
 
     override fun onStart() {
         super.onStart()
-        runCatching { host.startListening() }
         a11y.addTouchExplorationStateChangeListener(exploration)
     }
     private var leftHome = false
@@ -228,18 +232,17 @@ class HomeActivity : BaseActivity() {
     override fun onStop() {
         leftHome = true
         a11y.removeTouchExplorationStateChangeListener(exploration)
-        host.stopListening()
         super.onStop()
     }
 
     override fun onResume() {
+        val resumed = SystemClock.elapsedRealtime()
         super.onResume()
         LauncherNotifications.reconnectIfNeeded(this)
         leftHome = false
         pages = Store.int("pages", 1).coerceIn(1, 20)
         if (page !in 0 until pages) page = defaultPage()
         val closeDrawer = restoreFolder == null && folderDialog == null && lastApp != null && applications && Store.bool("drawerClose", true)
-        val updateFrequent = lastApp != null && applications && !closeDrawer && Store.bool("frequent")
         if (closeDrawer) showHome()
         lastApp = null
         val revision = Store.runtime.getLong("iconRevision", 0)
@@ -264,22 +267,23 @@ class HomeActivity : BaseActivity() {
             if (iconsChanged && inventoryLoaded) {
                 homePages?.updatePresentation()
                 rebuildDock()
-                drawerList?.adapter?.notifyDataSetChanged()
+                drawerRefresh?.invoke()
             }
-            if (updateFrequent) drawerRefresh?.invoke()
         }
         if (displayedBadges !== LauncherNotifications.badges) refreshBadges()
         // BaseActivity.onResume recreates this activity when the language changes.
         if (!inventoryLoaded && !refreshRunning && !reloadDue) reload()
+        if (Diagnostics.enabled) launcherMount?.let { measureFrame(it, "Resume page=$page", resumed) }
     }
 
     override fun onPause() {
         LauncherNotifications.onChange = null
-        Store.runtime.edit().putInt("page", page).apply()
+        if (Store.runtime.getInt("page", -1) != page) Store.runtime.edit().putInt("page", page).apply()
         super.onPause()
     }
 
     override fun onSaveInstanceState(out: Bundle) {
+        if (Diagnostics.enabled) android.util.Log.i("TJHomePerf", "Save page=$page")
         out.putInt("page", page)
         out.putInt("pendingWidget", pendingWidget)
         out.putString("reconnecting", reconnecting)
@@ -291,6 +295,9 @@ class HomeActivity : BaseActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { host.stopListening() }.onFailure { Diagnostics.failure("Widget stop", it) }
+        stopWallpaperObserver?.invoke()
+        discardDrawer()
         clearDrawerDragEdge()
         activeDrawerDrag = null
         pagerAnimation?.cancel()
@@ -391,7 +398,6 @@ class HomeActivity : BaseActivity() {
                     addNewApps(list)
                     if (presentationChanged) {
                         drawerRefresh?.invoke()
-                        if (dirty.isNotEmpty() || affected.any { it.first == currentIconPack }) drawerList?.adapter?.notifyDataSetChanged()
                         homePages?.updatePresentation()
                         rebuildDock()
                     }
@@ -475,7 +481,7 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun warmIcons(list: List<App>) {
-        if (prefetch.isShutdown || list.all { icons.get(it.key) != null }) return
+        if (prefetch.isShutdown) return
         Diagnostics.event("Icons", "Prefetch apps=${list.size} cache=${icons.size()}")
         prefetchJob?.cancel(true)
         val generation = iconGeneration.get()
@@ -694,6 +700,7 @@ class HomeActivity : BaseActivity() {
                 lastApp = launchKey
                 val uses = Store.runtime.getInt("uses_$launchKey", 0)
                 Store.runtime.edit().putInt("uses_$launchKey", uses + 1).apply()
+                if (Store.bool("frequent")) handler.post { if (!isDestroyed) refreshFrequent?.invoke() }
             } catch (_: Exception) { message(tr("Could not launch the app", "Не удалось открыть приложение", "Кушодани барнома муяссар нашуд")) }
             Unit
         }
@@ -761,55 +768,116 @@ class HomeActivity : BaseActivity() {
     override fun navigationBackdropColor(): Int =
         if (!applications && Store.bool("wallpaper", true)) Color.TRANSPARENT else palette.background
 
-    private fun useDarkNavigationGlyphs(): Boolean {
-        if (dark) return false
-        if (applications || !Store.bool("wallpaper", true)) return true
-        if (Build.VERSION.SDK_INT < 27) return true
-        val primary = runCatching {
-            getSystemService(WallpaperManager::class.java)
-                ?.getWallpaperColors(WallpaperManager.FLAG_SYSTEM)?.primaryColor
-        }.getOrNull()
-        return primary?.luminance()?.let { it >= .35f } ?: true
+    override val darkThemeRes get() = R.style.DarkHomeTheme
+    private var wallpaperArgb: Int? = null
+    private var stopWallpaperObserver: (() -> Unit)? = null
+    override fun wallpaperAccent() = wallpaperArgb
+
+    private fun observeWallpaper() {
+        if (Build.VERSION.SDK_INT < 27) return
+        val manager = WallpaperManager.getInstance(this)
+        var changed = false
+        fun update(color: Int?) {
+            if (isDestroyed || isFinishing || wallpaperArgb == color) return
+            val oldAccent = palette.accent
+            wallpaperArgb = color
+            if (oldAccent != palette.accent) render() else applyWindow()
+        }
+        val listener = WallpaperManager.OnColorsChangedListener { colors, which ->
+            if (which and WallpaperManager.FLAG_SYSTEM != 0) {
+                changed = true
+                update(colors?.primaryColor?.toArgb())
+            }
+        }
+        runCatching { manager.addOnColorsChangedListener(listener, handler) }.onSuccess {
+            stopWallpaperObserver = { runCatching { manager.removeOnColorsChangedListener(listener) } }
+        }
+        executor.execute {
+            val initial = runCatching { manager.getWallpaperColors(WallpaperManager.FLAG_SYSTEM)?.primaryColor?.toArgb() }.getOrNull()
+            handler.post { if (!changed) update(initial) }
+        }
     }
 
+    private data class Bars(val color: Int, val lightNav: Boolean, val lightStatus: Boolean)
+    private var lastBars: Bars? = null
+    private var lastMode: String? = null
+    private var lastOrientation: Int? = null
+    private var lastWallpaper: Boolean? = null
+    private var lastBlur = 0
+
     @Suppress("DEPRECATION")
-    private fun applyWindow(content: View) {
-        requestedOrientation = if (Store.bool("rotate")) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    private fun applyWindow() {
+        val mount = launcherMount ?: return
+        val orientation = if (Store.bool("rotate")) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        if (lastOrientation != orientation) {
+            lastOrientation = orientation
+            requestedOrientation = orientation
+        }
+        val wallpaper = Store.bool("wallpaper", true)
+        if (lastWallpaper != wallpaper) {
+            lastWallpaper = wallpaper
+            if (wallpaper) window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+        }
+        if (!mount.isAttachedToWindow) {
+            mount.whenAttached { if (!isFinishing && !isDestroyed) applyWindow() }
+            return
+        }
         val mode = Store.text("immersion")
         val decor = window.decorView
-        if (Build.VERSION.SDK_INT < 30) {
-            decor.systemUiVisibility = (if (mode in listOf("status", "both")) View.SYSTEM_UI_FLAG_FULLSCREEN else 0) or
-                (if (mode in listOf("navigation", "both")) View.SYSTEM_UI_FLAG_HIDE_NAVIGATION else 0) or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        }
-        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-        if (Store.bool("wallpaper", true)) window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-        else window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-        val lightStatus = Store.bool("darkBars", !dark)
-        val lightNav = useDarkNavigationGlyphs()
-        applyNavigationAppearance(color = navigationBackdropColor(), lightIconsBackground = lightNav,
-            lightStatusBackground = lightStatus)
-        refreshNavigationBackdrop()
-        if (Build.VERSION.SDK_INT >= 30) {
-            content.whenAttached {
-                if (root !== content || isFinishing || isDestroyed) return@whenAttached
-                applyNavigationAppearance(color = navigationBackdropColor(), lightIconsBackground = lightNav,
-                    lightStatusBackground = lightStatus)
+        if (lastMode != mode) {
+            lastMode = mode
+            val statusHidden = mode == "status" || mode == "both"
+            val navHidden = mode == "navigation" || mode == "both"
+            if (Build.VERSION.SDK_INT >= 30) {
                 decor.windowInsetsController?.apply {
                     val status = WindowInsets.Type.statusBars()
                     val navigation = WindowInsets.Type.navigationBars()
-                    if (mode in listOf("status", "both")) hide(status) else show(status)
-                    if (mode in listOf("navigation", "both")) hide(navigation) else show(navigation)
+                    if (statusHidden) hide(status) else show(status)
+                    if (navHidden) hide(navigation) else show(navigation)
                     systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 }
-                if (Build.VERSION.SDK_INT >= 31) {
-                    window.setBackgroundBlurRadius(if (applications && Store.bool("drawerBlur")) dp(32) else 0)
-                }
+            } else {
+                decor.systemUiVisibility = (if (statusHidden) View.SYSTEM_UI_FLAG_FULLSCREEN else 0) or
+                    (if (navHidden) View.SYSTEM_UI_FLAG_HIDE_NAVIGATION else 0) or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                lastBars = null
+            }
+        }
+        val lightNav = !dark && (applications || !wallpaper ||
+            wallpaperArgb?.let { Color.luminance(it) >= .35f } != false)
+        val bars = Bars(navigationBackdropColor(), lightNav, Store.bool("darkBars", !dark))
+        if (lastBars != bars) {
+            lastBars = bars
+            applyNavigationAppearance(color = bars.color, lightIconsBackground = bars.lightNav,
+                lightStatusBackground = bars.lightStatus)
+            refreshNavigationBackdrop()
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            val blur = if (applications && Store.bool("drawerBlur")) dp(32) else 0
+            if (blur != lastBlur) {
+                window.setBackgroundBlurRadius(blur)
+                lastBlur = blur
             }
         }
     }
 
+    private fun measureFrame(view: View, event: String, start: Long) {
+        val observer = view.viewTreeObserver
+        observer.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (observer.isAlive) observer.removeOnPreDrawListener(this)
+                else view.viewTreeObserver.removeOnPreDrawListener(this)
+                if (Diagnostics.enabled && view.isShown) {
+                    val timing = "$event preDrawMs=${SystemClock.elapsedRealtime() - start}"
+                    Diagnostics.event("Home", timing)
+                    android.util.Log.i("TJHomePerf", timing)
+                }
+                return true
+            }
+        })
+        view.invalidate()
+    }
 
     private fun render() {
         val start = SystemClock.elapsedRealtime()
@@ -819,6 +887,7 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun diagnoseLayout() {
+        if (!Diagnostics.enabled) return
         val widgets = layoutCache.filter { it.optString("kind") == "widget" }
         val kinds = layoutCache.groupingBy { it.optString("kind") }.eachCount()
         Diagnostics.updateLayout("pages=$pages dockPages=${Store.int("dockPages", 1)} kinds=$kinds apps=${apps.size} " +
@@ -830,8 +899,8 @@ class HomeActivity : BaseActivity() {
         if (isFinishing || isDestroyed) return
         drawerDropZones.clear()
         handler.post { flushIdle() }
-        val reopenDrawer = applications
-        detachDrawer()
+        val settingsChanged = settingsRevision != Store.settingsRevision
+        if (drawerLayer != null && drawerStyle != currentDrawerStyle()) discardDrawer()
         settingsRevision = Store.settingsRevision
         homeRevision = Store.homeRevision
         layoutCache = itemRows()
@@ -854,7 +923,6 @@ class HomeActivity : BaseActivity() {
         homeLayer?.let { launcherMount?.removeView(it) }
         homeLayer = content
         mountLauncherContent(content)
-        applyWindow(content)
         page = page.coerceIn(0,pages-1)
         val pager = ViewPager2(this).apply {
             id = View.generateViewId()
@@ -891,7 +959,8 @@ class HomeActivity : BaseActivity() {
         }) else buildHomeControls(content)
         updatePageChrome(page)
         registerPager(pager)
-        if (reopenDrawer) drawer()
+        if (settingsChanged) drawerRefresh?.invoke()
+        if (applications) drawer() else applyWindow()
     }
 
     private fun buildHomeControls(content: LinearLayout) {
@@ -1280,7 +1349,8 @@ class HomeActivity : BaseActivity() {
 
     private data class DrawerRow(val identity: String, val label: String, val appKey: String? = null,
                                  val action: (() -> Unit)? = null, val divider: Boolean = false,
-                                 val folder: JSONObject? = null)
+                                 val folder: JSONObject? = null, val generation: Long = 0,
+                                 val iconVersion: Long = 0, val memberVersions: List<Long>? = null)
 
     private inner class DrawerHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame) {
         var bound: String? = null
@@ -1289,9 +1359,11 @@ class HomeActivity : BaseActivity() {
     private inner class DrawerAdapter : ListAdapter<DrawerRow,DrawerHolder>(object : DiffUtil.ItemCallback<DrawerRow>() {
         override fun areItemsTheSame(oldItem: DrawerRow, newItem: DrawerRow) = oldItem.identity == newItem.identity
         override fun areContentsTheSame(oldItem: DrawerRow, newItem: DrawerRow) =
-            oldItem.label == newItem.label && oldItem.appKey == newItem.appKey && oldItem.divider == newItem.divider &&
+            oldItem.generation == newItem.generation && oldItem.iconVersion == newItem.iconVersion &&
+                oldItem.memberVersions == newItem.memberVersions && oldItem.label == newItem.label && oldItem.appKey == newItem.appKey && oldItem.divider == newItem.divider &&
                 oldItem.folder?.toString() == newItem.folder?.toString()
     }) {
+        private val rowHeight = tileHeight()
         fun app(position: Int) = currentList.getOrNull(position)?.let { it.appKey != null || it.folder != null } == true
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = DrawerHolder(FrameLayout(this@HomeActivity).apply {
             layoutParams = RecyclerView.LayoutParams(-1,-2)
@@ -1306,7 +1378,7 @@ class HomeActivity : BaseActivity() {
             }
             holder.bound = fingerprint
             frame.removeAllViews()
-            val tileHeight = tileHeight()
+            val tileHeight = rowHeight
             if (entry.appKey != null) frame.addView(tile(entry.appKey), FrameLayout.LayoutParams(-1, tileHeight))
             else if (entry.folder != null) frame.addView(folderTile(entry.folder, drawer = true), FrameLayout.LayoutParams(-1, tileHeight))
             else if (entry.divider) frame.addView(View(this@HomeActivity).apply {
@@ -1393,15 +1465,61 @@ class HomeActivity : BaseActivity() {
         }
     }
 
-    private fun drawer() {
-        detachDrawer()
+    // The view hierarchy depends on presentation only. Inventory, tabs, labels and
+    // frequent apps are updated independently through the existing ListAdapter.
+    private fun currentDrawerStyle(): List<Any?> = listOf(
+        palette, resources.configuration.locales[0], locked(), font(),
+        Store.int("drawerColumns", 4), Store.bool("drawerSearchTop"), Store.bool("screenSearchBar"),
+        Store.text("drawerColor"), Store.int("drawerOpacity", 100), Store.bool("drawerBlur"),
+        Store.text("drawerLegacyBackdrop", "dim"), Store.text("drawerOverscroll", "system"),
+        Store.int("iconSize", 54), Store.text("iconShape", "default"), Store.text("iconBack"),
+        Store.bool("dynamicIcons"), Store.bool("styleLegacyIcons", true),
+        Store.int("labelSize", 13), Store.int("labelLines", 1), Store.text("labelColor"),
+        Store.int("fontStyle", 0), Store.bool("labelShadow", true), Store.bool("folderTitles", true),
+        Store.int("folderCorner", 36), Store.bool("badges"), Store.bool("badgeNumber"),
+        Store.text("badgeColor"), Store.text("badgePosition"), Store.bool("badgeLeft"), Store.int("badgeSize", 13)
+    )
+
+    private fun drawer(search: Boolean = false) {
+        val start = SystemClock.elapsedRealtime()
+        val cached = drawerLayer != null
+        val opening = !applications
         applications = true
         homeLayer?.apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
         homePager?.isUserInputEnabled = false
+        if (!cached) buildDrawer()
+        val outer = drawerLayer ?: return
+        closingDrawer = false
+        drawerDragging = false
+        outer.animate().cancel()
+        outer.translationY = 0f
+        if (opening || !cached) {
+            drawerBackdrop?.let { image ->
+                image.setImageBitmap(homeLayer?.let { runCatching { blurSurface(it) }.getOrNull() })
+            }
+        }
+        outer.visibility = View.VISIBLE
+        applyWindow()
+        if (search) {
+            val query = drawerSearch ?: return
+            query.requestFocus()
+            query.post {
+                if (root === outer && query.hasFocus() && !closingDrawer) {
+                    getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        .showSoftInput(query, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+        } else if (opening || !cached) outer.requestFocus()
+        if (Diagnostics.enabled && opening) measureFrame(outer, "Drawer cached=$cached", start)
+    }
+
+    private fun buildDrawer() {
+        drawerStyle = currentDrawerStyle()
         val outer = FrameLayout(this).apply {
+            isFocusableInTouchMode = true
             // Consume touches in empty areas without creating a screen reader stop.
             isClickable = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -1415,18 +1533,17 @@ class HomeActivity : BaseActivity() {
             Build.VERSION.SDK_INT < 31 && effect == "dim" -> maxOf(opacity,80)
             else -> opacity
         } * 255 / 100
-        if (Build.VERSION.SDK_INT < 31 && useBlur) drawerBackground?.let { image ->
+        if (Build.VERSION.SDK_INT < 31 && useBlur) {
             outer.addView(ImageView(this).apply {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 scaleType = ImageView.ScaleType.FIT_XY
-                setImageBitmap(image)
+                drawerBackdrop = this
             },FrameLayout.LayoutParams(-1,-1))
         }
         val content = column().apply { setBackgroundColor((color and 0xffffff) or (shade shl 24)) }
         outer.addView(content,FrameLayout.LayoutParams(-1,-1))
         drawerLayer = outer
         mountLauncherContent(outer)
-        applyWindow(outer)
         val header = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), 0, dp(4), 0) }
         val tabsRow = row()
         val tabStrip = HorizontalScrollView(this).apply {
@@ -1445,15 +1562,16 @@ class HomeActivity : BaseActivity() {
             background = null
             setPadding(0, dp(8), dp(5), dp(8))
         }
+        drawerSearch = query
         val capsule = searchCapsule(query)
         val searchParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(14), dp(6), dp(14), dp(8)) }
         val top = Store.bool("drawerSearchTop")
         if (top) content.addView(capsule, searchParams)
-        fun groupNames(): List<Pair<String,String>> {
+        fun groupNames(groups: List<JSONObject>): List<Pair<String,String>> {
             val work = if (apps.any { it.info.user != Process.myUserHandle() })
                 listOf("work" to tr("Work profile","Рабочий профиль","Профили корӣ")) else emptyList()
             return listOf("" to tr("All","Все","Ҳама")) + work +
-                tabs().filterNot { it.optBoolean("folder") }.map { it.optString("id") to it.optString("name") }
+                groups.filterNot { it.optBoolean("folder") }.map { it.optString("id") to it.optString("name") }
         }
         var shownTabs = emptyList<Pair<String, String>>()
         val tabButtons = mutableMapOf<String, Pair<Button, View>>()
@@ -1468,7 +1586,9 @@ class HomeActivity : BaseActivity() {
                         activeTab = id
                         drawerScroll = 0
                         drawerOffset = 0
-                        if (query.text.isEmpty()) drawerRefresh?.invoke() else query.setText("")
+                        if (query.text.isNotEmpty()) query.setText("")
+                        drawerRefresh?.invoke()
+                        (drawerList?.layoutManager as? GridLayoutManager)?.scrollToPositionWithOffset(0, 0)
                     }.apply { setPadding(dp(14), 0, dp(14), 0); background = ripple() }
                     val line = View(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
                     column.addView(chip, LinearLayout.LayoutParams(-2, dp(48)))
@@ -1492,6 +1612,7 @@ class HomeActivity : BaseActivity() {
             }
         }
         val view = RecyclerView(this).apply {
+            itemAnimator = null
             setItemViewCacheSize(40)
             layoutManager = grid
             adapter = model
@@ -1529,76 +1650,98 @@ class HomeActivity : BaseActivity() {
                 }
             }
         })
+        val locale = resources.configuration.locales[0]
+        val collator = java.text.Collator.getInstance(locale)
+        val empty = listOf(DrawerRow("empty", tr("No matches","Ничего не найдено","Натиҷа ёфт нашуд")))
         var generation = 0
-        fun update(newTerm: String, restore: Boolean = false) {
+        var allRows = emptyList<DrawerRow>()
+        var searchRows = emptyList<DrawerRow>()
+        var letters = emptyMap<String, Int>()
+        var folders = emptyList<DrawerRow>()
+        var alphabetical = emptyList<DrawerRow>()
+        var recent = emptyList<DrawerRow>()
+
+        fun filter(term: String, restore: Boolean) {
             val gen = ++generation
-            terms = newTerm
+            terms = term
+            val rows = if (term.isBlank()) allRows else searchRows.filter { it.label.contains(term, true) }
+            val result = rows.ifEmpty { empty }
+            val oldPos = drawerScroll
+            val oldOffset = drawerOffset
+            model.submitList(result) {
+                if (gen != generation || drawerList !== view) return@submitList
+                anchors = if (term.isBlank()) letters else emptyMap()
+                rail.letters = anchors.keys.toList()
+                if (restore && Store.bool("drawerRemember",true) && term.isBlank()) {
+                    grid.scrollToPositionWithOffset(oldPos.coerceIn(0,result.lastIndex),oldOffset)
+                } else if (!restore || term.isBlank()) grid.scrollToPositionWithOffset(0,0)
+            }
+        }
+
+        fun composeRows(force: Boolean) {
+            val next = if (activeTab.isEmpty() && Store.bool("frequent")) alphabetical
+                .map { it to Store.runtime.getInt("uses_${it.appKey}", 0) }
+                .filter { it.second > 0 }.sortedByDescending { it.second }.take(4)
+                .map { it.first.copy(identity = "recent:${it.first.appKey}") } else emptyList()
+            if (!force && next == recent) return
+            recent = next
+            val prefix = folders.toMutableList()
+            if (recent.isNotEmpty()) {
+                prefix += DrawerRow("frequent",tr("Frequently used","Часто используемые","Барномаҳои серистифода"))
+                prefix += recent
+                if (Store.bool("frequentDivider",true)) prefix += DrawerRow("divider","",divider = true)
+            }
+            val byLetter = linkedMapOf<String,Int>()
+            alphabetical.forEachIndexed { index, row ->
+                byLetter.putIfAbsent(row.label.take(1).uppercase(locale).ifBlank { "#" }, prefix.size + index)
+            }
+            letters = byLetter
+            allRows = prefix + alphabetical
+            if (force || terms.isBlank()) filter(query.text.toString(), true)
+        }
+
+        fun update() {
             val groups = tabs()
-            val labels = groupNames()
+            val labels = groupNames(groups)
             if (labels.none { it.first == activeTab }) activeTab = ""
             updateTabs(labels)
-            val result = mutableListOf<DrawerRow>()
-            fun matches(label: String) = label.contains(newTerm,true)
             val current = groups.firstOrNull { it.optString("id") == activeTab }
             val tabsKeys = groups.filterNot { it.optBoolean("folder") }.flatMap(::members).toSet()
             val selected = current?.let(::members)?.toSet().orEmpty()
-            val display = apps.filter { app ->
-                val hidden = Store.bool("hide_${app.key}") && (newTerm.isBlank() || Store.bool("searchHidden",true))
-                val pack = Store.bool("hideIconPacks") && app.info.applicationInfo.packageName in iconPacks
-                !hidden && !pack && matches(appName(app.key)) && (newTerm.isNotBlank() || when {
+            val version = iconGeneration.get()
+            val searchable = mutableListOf<DrawerRow>()
+            val visible = mutableListOf<DrawerRow>()
+            for (app in apps) {
+                if (Store.bool("hideIconPacks") && app.info.applicationInfo.packageName in iconPacks) continue
+                val hidden = Store.bool("hide_${app.key}")
+                if (hidden && Store.bool("searchHidden",true)) continue
+                val row = DrawerRow("app:${app.key}", appName(app.key), app.key,
+                    generation = version, iconVersion = iconVersions[app.key] ?: 0L)
+                searchable += row
+                if (!hidden && when {
                     activeTab == "work" -> app.info.user != Process.myUserHandle()
                     current != null -> app.key in selected
                     Store.bool("hideTabbed") -> app.key !in tabsKeys
                     else -> true
-                })
+                }) visible += row
             }
-            val byLetter = linkedMapOf<String,Int>()
-            if (newTerm.isBlank()) {
-                if (activeTab.isEmpty()) {
-                    groups.filter { it.optBoolean("folder") }.forEach { folder ->
-                        result += DrawerRow("folder:${folder.optString("id")}", folder.optString("name"), folder = folder)
-                    }
-                    if (Store.bool("frequent")) {
-                        val recent = display.filter { Store.runtime.getInt("uses_${it.key}",0) > 0 }
-                            .sortedByDescending { Store.runtime.getInt("uses_${it.key}",0) }.take(4)
-                        if (recent.isNotEmpty()) {
-                            result += DrawerRow("frequent",tr("Frequently used","Часто используемые","Барномаҳои серистифода"))
-                            recent.forEach { result += DrawerRow("recent:${it.key}", appName(it.key),it.key) }
-                            if (Store.bool("frequentDivider",true)) result += DrawerRow("divider","",divider = true)
-                        }
-                    }
-                }
-                val collator = java.text.Collator.getInstance(language())
-                val ordered = display.sortedWith { a,b -> collator.compare(appName(a.key),appName(b.key)) }
-                ordered.groupBy { appName(it.key).take(1).uppercase(language()).ifBlank { "#" } }.forEach { (letter,entries) ->
-                    byLetter[letter] = result.size
-                    entries.forEach { result += DrawerRow("app:${it.key}",appName(it.key),it.key) }
-                }
-            } else display.forEach { result += DrawerRow("app:${it.key}",appName(it.key),it.key) }
-            if (result.isEmpty()) result += DrawerRow("empty",tr("No matches","Ничего не найдено","Натиҷа ёфт нашуд"))
-            val oldPos = drawerScroll
-            val oldOffset = drawerOffset
-            anchors = byLetter
-            rail.letters = byLetter.keys.toList()
-            model.submitList(result) {
-                if (gen != generation) return@submitList
-                if (restore && Store.bool("drawerRemember",true) && newTerm.isBlank()) {
-                    grid.scrollToPositionWithOffset(oldPos.coerceIn(0,result.lastIndex),oldOffset)
-                } else if (!restore) grid.scrollToPositionWithOffset(0,0)
+            searchRows = searchable
+            folders = if (activeTab.isNotEmpty()) emptyList() else groups.filter { it.optBoolean("folder") }.map { folder ->
+                DrawerRow("folder:${folder.optString("id")}", folder.optString("name"), folder = folder,
+                    generation = version, memberVersions = members(folder).map { iconVersions[it] ?: 0L })
             }
+            alphabetical = visible.sortedWith { a,b -> collator.compare(a.label,b.label) }
+            composeRows(true)
         }
-        drawerRefresh = { update(query.text.toString(),true) }
+        drawerRefresh = ::update
+        refreshFrequent = { composeRows(false) }
         query.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) = update(s.toString())
+            override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) =
+                filter(s.toString(), restore = s.isNullOrBlank())
             override fun afterTextChanged(s: android.text.Editable?) = Unit
         })
-        update("",true)
-        if (searchFocus) {
-            searchFocus = false
-            query.requestFocus()
-            query.post { getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(query,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
-        } else { content.isFocusableInTouchMode = true; content.requestFocus() }
+        update()
     }
 
     private data class DrawerDropZone(val page: Int, val dock: Boolean = false, val item: JSONObject? = null,
@@ -1607,10 +1750,12 @@ class HomeActivity : BaseActivity() {
     private fun mountLauncherContent(content: View) {
         val mount = launcherMount ?: FrameLayout(this).also { view ->
             launcherMount = view
+            // Page and pending widget actions are stored separately. Never parcel RemoteViews or pager children.
+            view.isSaveFromParentEnabled = false
             view.setOnDragListener { _, event -> handleDrawerDrag(view, event) }
             safeContent(view)
         }
-        mount.addView(content, FrameLayout.LayoutParams(-1, -1))
+        mount.addView(content, if (content === homeLayer) 0 else -1, FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun handleDrawerDrag(mount: View, event: DragEvent): Boolean {
@@ -1791,6 +1936,7 @@ class HomeActivity : BaseActivity() {
                 val groups = tabs().toMutableList()
                 if (!member.detach(groups, key)) return
                 Store.writeSections("home" to rows.jsonArray(), "tabs" to groups.jsonArray())
+                drawerRefresh?.invoke()
             } else {
                 if (member != null && !member.detach(rows, key)) return
                 Store.write("home", rows.jsonArray())
@@ -1883,7 +2029,7 @@ class HomeActivity : BaseActivity() {
     private fun startChoosing(key: String, item: JSONObject?, member: FolderMember? = null) {
         if (locked()) return
         folderDialog?.dismiss()
-        applications = false
+        if (applications) showHome(false)
         choosing = DrawerDrag(key, item?.optString("id"), member)
         page = page.coerceAtLeast(0)
         render()
@@ -1923,15 +2069,10 @@ class HomeActivity : BaseActivity() {
         return "$title, " + tr("page $position of $total", "страница $position из $total", "саҳифаи $position аз $total")
     }
 
-    private var searchFocus = false
     private var drawerOffset = 0
     private fun openDrawer(search: Boolean) {
-        if (Build.VERSION.SDK_INT < 31 && !applications && Store.text("drawerLegacyBackdrop") == "blur") {
-            drawerBackground = root?.let { runCatching { blurSurface(it) }.getOrNull() }
-        }
-        searchFocus = search
         val opening = !applications
-        drawer()
+        drawer(search)
         if (opening) announceNavigation(tr("App drawer", "Меню приложений", "Рӯйхати барномаҳо"))
     }
 
@@ -2000,7 +2141,7 @@ class HomeActivity : BaseActivity() {
         else if (dynamic == null) loadInto(image, key)
         val direct = placementActions(key, item, member) + appActions(app, item, direct = true)
         customActions(view, direct + (tr("All app actions", "Все действия приложения", "Ҳамаи амалҳои барнома") to { appMenu(key, item, member) }))
-        if (!locked() && (member != null || item != null || applications))
+        if (!locked())
             installDragSource(view, DrawerDrag(key, item?.optString("id"), member))
         return view
     }
@@ -2607,7 +2748,10 @@ class HomeActivity : BaseActivity() {
         val options = mutableListOf(
             createTab to { titleField(createTab) { title ->
                 val tab = JSONObject().put("id", UUID.randomUUID().toString()).put("name", title).put("members", JSONArray())
-                Store.write("tabs", (tabs() + tab).jsonArray()); activeTab = tab.optString("id"); editMembers(tab) { saveGroup(it, true) }
+                Store.write("tabs", (tabs() + tab).jsonArray())
+                activeTab = tab.optString("id")
+                drawerRefresh?.invoke()
+                editMembers(tab) { saveGroup(it, true) }
             } },
             tr("Create drawer folder", "Создать папку в меню", "Сохтани ҷузвдон дар рӯйхат") to { createFolder(true) },
             tr("App drawer settings", "Настройки меню приложений", "Танзими рӯйхати барномаҳо") to { settings("drawer") }
@@ -2833,7 +2977,7 @@ class HomeActivity : BaseActivity() {
         }
         homePages?.updatePresentation()
         rebuildDock()
-        if (applications) drawer()
+        drawerRefresh?.invoke()
     }
 
     private fun editAppCard(key: String) {
@@ -3513,8 +3657,7 @@ class HomeActivity : BaseActivity() {
         }
     }
 
-    private fun detachDrawer() {
-        applications = false
+    private fun discardDrawer() {
         closingDrawer = false
         drawerDragging = false
         drawerLayer?.let { layer ->
@@ -3524,17 +3667,40 @@ class HomeActivity : BaseActivity() {
         drawerLayer = null
         drawerList = null
         drawerRefresh = null
+        refreshFrequent = null
+        drawerSearch = null
+        drawerStyle = null
+        drawerBackdrop = null
     }
 
     private fun showHome(announce: Boolean = true) {
-        val wasOpen = drawerLayer != null
-        detachDrawer()
-        drawerBackground = null
+        val wasOpen = applications
+        applications = false
+        closingDrawer = false
+        drawerDragging = false
+        if (wasOpen) {
+            drawerLayer?.apply {
+                animate().cancel()
+                visibility = View.GONE
+                translationY = 0f
+                clearFocus()
+            }
+            drawerList?.stopScroll()
+            drawerSearch?.let { query ->
+                if (query.text.isNotEmpty()) query.setText("")
+            }
+            drawerBackdrop?.setImageDrawable(null)
+            if (!Store.bool("drawerRemember", true)) {
+                drawerScroll = 0
+                drawerOffset = 0
+                (drawerList?.layoutManager as? GridLayoutManager)?.scrollToPositionWithOffset(0, 0)
+            }
+        }
         val home = homeLayer ?: return
         home.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         home.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
         homePager?.isUserInputEnabled = true
-        if (wasOpen) applyWindow(home)
+        if (wasOpen) applyWindow()
         if (!announce) return
         if (screenReaderActive()) pageIndicator?.post {
             if (root === home && folderDialog == null && home.isAttachedToWindow) {
@@ -3553,7 +3719,7 @@ class HomeActivity : BaseActivity() {
             showHome()
             return
         }
-        if (content.isAttachedToWindow) content.windowToken?.let { token ->
+        if (drawerSearch?.hasFocus() == true && content.isAttachedToWindow) content.windowToken?.let { token ->
             getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
         }
         content.animate().translationY(content.height.toFloat()).setDuration(170).withEndAction {
@@ -3591,7 +3757,7 @@ class HomeActivity : BaseActivity() {
                 val bounds = android.graphics.Rect()
                 val desk = root?.getGlobalVisibleRect(bounds) == true
                 gestureFromBottom = desk && gestureStartY >= bounds.bottom - dp(135)
-                val list = drawerList
+                val list = if (applications) drawerList else null
                 drawerAtTop = list != null && !list.canScrollVertically(-1) &&
                     list.getGlobalVisibleRect(bounds) && bounds.contains(event.rawX.toInt(), event.rawY.toInt())
             }

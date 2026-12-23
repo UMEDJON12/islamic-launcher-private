@@ -30,6 +30,8 @@ notes = [
 ]
 
 with ZipFile(archive_path, "a", compression=ZIP_DEFLATED) as archive:
+    if project == "TJ-Launcher":
+        archive.write(Path(project) / "app/build/outputs/mapping/release/mapping.txt", "r8/mapping.txt")
     archive.write(key, f"signing/{key.name}")
     archive.write(apk, apk.name)
     archive.writestr("signing/signing-info.txt", "\n".join(notes) + "\n")

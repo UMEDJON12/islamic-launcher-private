@@ -199,12 +199,24 @@ class LauncherNotifications : NotificationListenerService() {
             private set
         @Volatile var onChange: (() -> Unit)? = null
 
+        private val rebind = java.util.concurrent.Executors.newSingleThreadExecutor()
+        private val rebindPending = java.util.concurrent.atomic.AtomicBoolean()
+
         fun reconnectIfNeeded(context: Context) {
-            if (Build.VERSION.SDK_INT >= 24 && !connected && allowed(context)) {
-                runCatching {
-                    NotificationListenerService.requestRebind(
-                        android.content.ComponentName(context, LauncherNotifications::class.java))
-                }.onFailure { Diagnostics.failure("Notification rebind", it) }
+            if (connected || !rebindPending.compareAndSet(false, true)) return
+            val app = context.applicationContext
+            rebind.execute {
+                try {
+                    if (connected) return@execute
+                    if (allowed(app) && !connected) {
+                        NotificationListenerService.requestRebind(
+                            android.content.ComponentName(app, LauncherNotifications::class.java))
+                    }
+                } catch (error: Exception) {
+                    Diagnostics.failure("Notification rebind", error)
+                } finally {
+                    rebindPending.set(false)
+                }
             }
         }
 

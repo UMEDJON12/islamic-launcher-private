@@ -82,6 +82,8 @@ jobs:
             grep -F "launchable-activity: name='$package." "$RUNNER_TEMP/$project.info"
           }
           build_project TJ-Launcher com.tjlauncher.app
+          test -s TJ-Launcher/app/build/outputs/mapping/release/mapping.txt
+          python3 -I .github/scripts/verify_launcher_dex.py "$RUNNER_TEMP/TJ-Launcher-$version.apk"
           build_project Muslim-TJ com.muslimtj.app
           ! grep -Eq 'LOCATION|SCHEDULE_EXACT_ALARM|ACCESS_NOTIFICATION_POLICY|FOREGROUND_SERVICE_MEDIA_PLAYBACK' "$RUNNER_TEMP/TJ-Launcher.info" || exit 1
           ! grep -q 'REQUEST_DELETE_PACKAGES' "$RUNNER_TEMP/Muslim-TJ.info" || exit 1
@@ -221,6 +223,7 @@ jobs:
               id=$(gh api --method POST "repos/$repo/releases" -f tag_name="$tag" -f name="$title $tag" -f body="$notes" -F draft=true --jq '.id')
             fi
             [[ "$id" =~ ^[0-9]+$ ]]
+            [[ "$(gh api "repos/$repo/releases/$id" --jq '.draft')" == true ]]
             gh release upload "$tag" "$apk" "$manifest" --repo "$repo" --clobber
             local url
             url=$(gh api "repos/$repo/releases/$id" --jq 'select(.draft == true) | .html_url')

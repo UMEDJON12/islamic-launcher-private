@@ -14,6 +14,14 @@
         <item name="android:windowBackground">#000000</item>
         <item name="android:alertDialogTheme">@style/OpaqueDarkDialog</item>
     </style>
+    <style name="HomeTheme" parent="AppTheme">
+        <item name="android:windowShowWallpaper">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
+    <style name="DarkHomeTheme" parent="DarkTheme">
+        <item name="android:windowShowWallpaper">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
     <style name="LightDialogBase" parent="android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:navigationBarColor">#F5F5F5</item>
         <item name="android:windowBackground">#FFFFFF</item>

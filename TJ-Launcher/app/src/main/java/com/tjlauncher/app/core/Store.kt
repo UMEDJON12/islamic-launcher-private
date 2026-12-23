@@ -333,7 +333,10 @@ fun Context.localized(): Context = createConfigurationContext(Configuration(reso
     setLocales(LocaleList(language()))
 })
 
-fun Context.tr(en: String, ru: String, tg: String): String = when (language().language) {
+// BaseActivity already attached a localized context. Avoid a LocaleManager IPC per tile action.
+fun Context.tr(en: String, ru: String, tg: String): String = when (
+    if (this is BaseActivity) resources.configuration.locales[0].language else language().language
+) {
     "ru" -> ru
     "tg" -> tg
     else -> en

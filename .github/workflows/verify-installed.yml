@@ -23,7 +23,7 @@ jobs:
           TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^tj-pair-v[0-9.]+$ ]]
+          [[ "$TAG" =~ ^tj-pair-v[0-9.]+(-perf-[a-z0-9]+)?$ ]]
           gh release download "$TAG" -p '*.apk'
           sha256sum *.apk
           sudo chmod 666 /dev/kvm
