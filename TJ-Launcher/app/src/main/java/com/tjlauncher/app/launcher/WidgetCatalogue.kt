@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tjlauncher.app.core.BaseActivity
@@ -26,6 +27,13 @@ internal class WidgetCatalogue(
     class Holder(val body: LinearLayout) : RecyclerView.ViewHolder(body) {
         var pending: java.util.concurrent.Future<*>? = null
     }
+
+    private val focus = ReaderFocus()
+    private val keys = mutableMapOf<Pair<android.os.UserHandle,String>,Long>()
+    private fun Entry.stableKey() = info.profile to
+        if (header) info.provider.packageName else info.provider.flattenToString()
+    init { setHasStableIds(true) }
+    override fun getItemId(position: Int) = keys.getOrPut(rows[position].stableKey()) { keys.size.toLong() }
 
     private var rows = emptyList<Entry>()
     private val images = android.util.LruCache<String,Drawable.ConstantState>(24)
@@ -55,13 +63,43 @@ internal class WidgetCatalogue(
             itemAnimator = null
         }
         body.addView(list, LinearLayout.LayoutParams(-1,0,1f))
+        focus.observe(body)
         fun filter(term: String) {
-            rows = all.filter { it.app.contains(term,true) || it.label.contains(term,true) }
+            focus.cancel()
+            val before = rows
+            val selected = (0 until list.childCount).map { list.getChildAt(it) }
+                .firstOrNull { it.isAccessibilityFocused || it.hasFocus() }
+            val reader = selected?.isAccessibilityFocused == true
+            val oldIndex = selected?.let { list.getChildAdapterPosition(it) } ?: -1
+            val anchor = before.getOrNull(oldIndex)?.stableKey()
+            val next = all.filter { it.app.contains(term,true) || it.label.contains(term,true) }
                 .groupBy { it.info.provider.packageName to it.info.profile }
                 .values.flatMap { listOf(it.first().copy(header = true)) + it }
+            val changes = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize() = before.size
+                override fun getNewListSize() = next.size
+                override fun areItemsTheSame(old: Int, new: Int) = before[old].stableKey() == next[new].stableKey()
+                override fun areContentsTheSame(old: Int, new: Int) = before[old] == next[new]
+            },false)
+            rows = next
             empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
-            notifyDataSetChanged()
-            list.scrollToPosition(0)
+            changes.dispatchUpdatesTo(this@WidgetCatalogue)
+            if (anchor == null) {
+                if (rows.isNotEmpty()) list.scrollToPosition(0)
+                return
+            }
+            if (rows.isEmpty()) {
+                if (reader) focus.afterLayout(body) { query } else query.requestFocus()
+                return
+            }
+            val index = rows.indexOfFirst { it.stableKey() == anchor }.takeIf { it >= 0 }
+                ?: oldIndex.coerceIn(0,rows.lastIndex)
+            layout.scrollToPositionWithOffset(index,selected?.top ?: 0)
+            if (reader) focus.afterLayout(body) {
+                if (list.hasPendingAdapterUpdates()) null else list.findViewHolderForAdapterPosition(index)?.itemView
+            } else if (!query.hasFocus()) list.post {
+                if (rows === next && !query.hasFocus() && !list.hasFocus()) layout.findViewByPosition(index)?.requestFocus()
+            }
         }
         query.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit

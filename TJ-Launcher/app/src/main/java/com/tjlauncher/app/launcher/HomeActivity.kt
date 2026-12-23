@@ -39,17 +39,24 @@ import kotlin.math.abs
 class HomeActivity : BaseActivity() {
     private data class App(val key: String, val name: String, val info: LauncherActivityInfo)
     private val executor = Executors.newSingleThreadExecutor()
-    private val icons = android.util.LruCache<String, Drawable.ConstantState>(512)
+    private val icons = android.util.LruCache<String, LauncherIcon>(512)
     private val iconVersions = ConcurrentHashMap<String, Long>()
     private val iconGeneration = AtomicLong()
     private val iconLoads = Executors.newFixedThreadPool(2)
-    private val prefetch = Executors.newSingleThreadExecutor { task ->
+    private val prefetch = Executors.newSingleThreadScheduledExecutor { task ->
         Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             task.run()
         }, "launcher-icon-prefetch")
     }
-    private var prefetchJob: java.util.concurrent.Future<*>? = null
+    private val warmSession = AtomicLong()
+    private data class IconRequest(val key: String, val generation: Long, val version: Long)
+    private val loading = ConcurrentHashMap<IconRequest, java.util.concurrent.CompletableFuture<LauncherIcon?>>()
+    private val readiness = java.util.WeakHashMap<ImageView, Boolean>()
+    private var readyStart = SystemClock.elapsedRealtime()
+    private var readyPage = -1
+    private var readyWatch: ViewTreeObserver.OnPreDrawListener? = null
+    private var direction = 1
     private var currentIconPack = ""
     private var refreshRunning = false
     private var refreshAgain = false
@@ -105,9 +112,22 @@ class HomeActivity : BaseActivity() {
     private fun swiping() = homePager?.let { it.scrollState != ViewPager2.SCROLL_STATE_IDLE } == true
     private fun flushIdle() {
         if (isDestroyed || swiping()) return
+        if (renderDue) { renderDue = false; render() }
+        if (settingsDue) {
+            settingsDue = false
+            refreshSettings(iconsDue)
+            iconsDue = false
+        }
         pendingInventory?.also { pendingInventory = null }?.invoke()
         if (reloadDue) { reloadDue = false; reload() }
         if (badgesDue) refreshBadges()
+        deferredWidgets.entries.map { it.key to it.value }.forEach { (slot, item) ->
+            if (slot.isAttachedToWindow) replaceDeferredWidget(slot, item)
+        }
+        deferredSizes.entries.map { it.key to it.value }.forEach { (view,size) ->
+            if (view.isAttachedToWindow) applyWidgetSize(view,size.first,size.second)
+        }
+        deferredSizes.clear()
     }
 
     private var homePager: ViewPager2? = null
@@ -139,6 +159,12 @@ class HomeActivity : BaseActivity() {
             }
         }
     private var settingsRevision = -1L
+    private var renderedSettings = JSONObject()
+    private var settingsDue = false
+    private var iconsDue = false
+    private var renderDue = false
+    private val deferredWidgets = java.util.WeakHashMap<View, JSONObject>()
+    private val deferredSizes = java.util.WeakHashMap<AppWidgetHostView, Pair<Int,Int>>()
     private var homeRevision = -1L
     private var inventoryLoaded = false
     private var displayedBadges = LauncherNotifications.badges
@@ -158,6 +184,83 @@ class HomeActivity : BaseActivity() {
     private var reconnecting: String? = null
     private var pendingWidget = AppWidgetManager.INVALID_APPWIDGET_ID
     private var lastApp: String? = null
+    private val readerFocus = ReaderFocus()
+    private data class Origin(val page: Int, val dock: Int, val tab: String, val identity: String,
+                              val drawer: Boolean, val x: Int, val y: Int)
+    private var homeOrigin: Origin? = null
+    private var drawerOrigin: Origin? = null
+    private var folderOrigin: Origin? = null
+    private var appOrigin: Origin? = null
+
+    private fun TileColumn.origin(): Origin {
+        val pos = IntArray(2)
+        getLocationOnScreen(pos)
+        return Origin(page,dockPage,activeTab,identity,applications,pos[0]+width/2,pos[1]+height/2)
+    }
+
+    private fun remember(tile: TileColumn) {
+        if (folderDialog != null || tile.identity.isEmpty()) return
+        val origin = tile.origin()
+        if (applications) drawerOrigin = origin else homeOrigin = origin
+    }
+
+    private fun restoreFocus(origin: Origin?) {
+        if (!screenReaderActive() || folderDialog != null || choosing != null) return
+        val surface = root ?: return
+        if (applications) {
+            if (origin?.drawer != true) return
+            val list = drawerList ?: return
+            val adapter = list.adapter as? DrawerAdapter ?: return
+            val grid = list.layoutManager as? GridLayoutManager ?: return
+            if (activeTab != origin.tab) {
+                activeTab = origin.tab
+                drawerRefresh?.invoke()
+            }
+            var scrolled = false
+            readerFocus.afterLayout(list) {
+                if (drawerList !== list || list.hasPendingAdapterUpdates() || folderDialog != null) return@afterLayout null
+                val position = adapter.currentList.indexOfFirst { it.identity == origin.identity }
+                if (position < 0) return@afterLayout nearestTile(list,origin) ?: drawerSearch
+                val tile = (list.findViewHolderForAdapterPosition(position) as? DrawerHolder)?.frame?.getChildAt(0)
+                if (tile == null && !scrolled) {
+                    scrolled = true
+                    grid.scrollToPositionWithOffset(position,0)
+                }
+                tile
+            }
+        } else {
+            val saved = origin?.takeIf { !it.drawer && it.page == page && it.dock == dockPage }
+            readerFocus.afterLayout(surface) {
+                if (root !== surface || folderDialog != null || swiping()) return@afterLayout null
+                val visible = currentPageView() ?: return@afterLayout null
+                val candidates = tiles(visible) + tiles(dockContainer)
+                candidates.firstOrNull { it.identity == saved?.identity }
+                    ?: saved?.let { point -> candidates.minByOrNull { distance(it,point) } }
+                    ?: candidates.firstOrNull() ?: pageIndicator
+            }
+        }
+    }
+
+    private fun distance(tile: TileColumn, origin: Origin): Long {
+        val pos = IntArray(2)
+        tile.getLocationOnScreen(pos)
+        val dx = pos[0].toLong()+tile.width/2-origin.x
+        val dy = pos[1].toLong()+tile.height/2-origin.y
+        return dx*dx + dy*dy
+    }
+
+    private fun nearestTile(parent: ViewGroup, origin: Origin) = tiles(parent).minByOrNull { distance(it,origin) }
+
+    private fun tiles(parent: View?): List<TileColumn> = buildList {
+        fun visit(view: View) {
+            if (!view.isShown) return
+            if (view is TileColumn) add(view)
+            else if (view is ViewGroup && view !is AppWidgetHostView) {
+                for (i in 0 until view.childCount) visit(view.getChildAt(i))
+            }
+        }
+        parent?.let(::visit)
+    }
     private var contentDrag = false
     private var holdingTile = false
     private var readerOwnsGesture = false
@@ -209,6 +312,18 @@ class HomeActivity : BaseActivity() {
         if (restoreFolder != null) applications = folderDrawer
         pages = Store.int("pages", 1).coerceIn(1, 20)
         page = saved?.getInt("page") ?: Store.runtime.getInt("page", defaultPage())
+        saved?.let { state ->
+            activeTab = state.getString("tab").orEmpty()
+            dockPage = state.getInt("dockPage")
+            lastApp = state.getString("lastApp")
+            applications = state.getBoolean("drawer",applications)
+            fun origin(name: String, drawer: Boolean) = state.getString(name)?.let {
+                Origin(page,dockPage,state.getString("${name}Tab").orEmpty(),it,drawer,state.getInt("${name}X"),state.getInt("${name}Y"))
+            }
+            homeOrigin = origin("homeOrigin",false)
+            drawerOrigin = origin("drawerOrigin",true)
+            appOrigin = if (applications) drawerOrigin else homeOrigin
+        }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_MANAGED_PROFILE_ADDED)
             addAction(Intent.ACTION_MANAGED_PROFILE_REMOVED)
@@ -219,6 +334,7 @@ class HomeActivity : BaseActivity() {
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(profileChanges, filter)
         appsApi.registerCallback(callback)
         render()
+        measureIcons(readyStart)
         if (saved == null) com.tjlauncher.app.settings_backup.OnboardingActivity.begin(this)
         if (saved == null) com.tjlauncher.app.updates.UpdateManager.checkQuietly(this)
     }
@@ -243,14 +359,14 @@ class HomeActivity : BaseActivity() {
         pages = Store.int("pages", 1).coerceIn(1, 20)
         if (page !in 0 until pages) page = defaultPage()
         val closeDrawer = restoreFolder == null && folderDialog == null && lastApp != null && applications && Store.bool("drawerClose", true)
-        if (closeDrawer) showHome()
+        val returning = lastApp != null
+        if (closeDrawer) showHome(announce = false)
         lastApp = null
         val revision = Store.runtime.getLong("iconRevision", 0)
         val pack = Store.text("iconPack")
         val iconsChanged = iconRevision != revision || currentIconPack != pack
         if (iconsChanged) {
-            iconGeneration.incrementAndGet()
-            icons.evictAll()
+            synchronized(icons) { iconGeneration.incrementAndGet(); icons.evictAll() }
             iconRevision = revision
             currentIconPack = pack
         }
@@ -258,25 +374,74 @@ class HomeActivity : BaseActivity() {
         folderDialog?.let { dialog ->
             folderKey?.let { key -> dialog.window?.decorView?.findViewWithTag<View>(key)?.let { focusFolder(dialog, it) } }
         }
-        if (settingsRevision != Store.settingsRevision) {
-            unlockUntil.clear()
-            render()
-        }
-        else {
-            if (homeRevision != Store.homeRevision) applyLayout(itemRows())
-            if (iconsChanged && inventoryLoaded) {
-                homePages?.updatePresentation()
-                rebuildDock()
-                drawerRefresh?.invoke()
-            }
+        refreshSettings(iconsChanged)
+        if (returning && folderDialog == null && restoreFolder == null) {
+            restoreFocus(if (closeDrawer) homeOrigin else appOrigin)
+            appOrigin = null
         }
         if (displayedBadges !== LauncherNotifications.badges) refreshBadges()
         // BaseActivity.onResume recreates this activity when the language changes.
         if (!inventoryLoaded && !refreshRunning && !reloadDue) reload()
-        if (Diagnostics.enabled) launcherMount?.let { measureFrame(it, "Resume page=$page", resumed) }
+        if (Diagnostics.enabled) launcherMount?.let {
+            measureFrame(it, "Resume page=$page", resumed)
+            if (inventoryLoaded && !applications && readyWatch == null) measureIcons(resumed)
+        }
+    }
+
+    private fun refreshSettings(iconsChanged: Boolean) {
+        if (swiping()) {
+            settingsDue = true
+            iconsDue = iconsDue || iconsChanged
+            return
+        }
+        val changed = settingsRevision != Store.settingsRevision
+        if (changed) {
+            unlockUntil.clear()
+            val next = Store.settings()
+            val keys = (renderedSettings.keys().asSequence().toSet() + next.keys().asSequence().toSet())
+                .filterTo(mutableSetOf()) { renderedSettings.opt(it) != next.opt(it) }
+            if (keys.any { it in structuralSettings }) {
+                render()
+                if (iconsChanged) warmIcons(apps)
+                return
+            }
+            renderedSettings = next
+            settingsRevision = Store.settingsRevision
+            if (drawerLayer != null && currentDrawerStyle() != drawerStyle) {
+                discardDrawer()
+                if (applications) drawer()
+            }
+            if (keys.any { it.startsWith("dock") || it in setOf("labelSize","labelLines","fontStyle","customFont") })
+                rebuildDock()
+            val labels = keys.any { it.startsWith("label") || it == "fontStyle" || it == "customFont" }
+            val badges = keys.any { it.startsWith("badge") }
+            val shape = keys.any { it == "iconShape" || it == "iconBack" || it == "styleLegacyIcons" }
+            if (labels || badges || shape) {
+                badgeTargets.entries.map { it.key to it.value }.forEach { (view,target) ->
+                    if (labels) (view as? TileColumn)?.refreshLabel?.invoke()
+                    if (shape) (view as? TileColumn)?.refreshShape?.invoke()
+                    if (badges) {
+                        target.text.get()?.let { styleBadge(it) }
+                        refreshBadge(view)
+                    }
+                }
+            }
+            applyWindow()
+            updatePageChrome(page)
+            drawerRefresh?.invoke()
+        }
+        if (homeRevision != Store.homeRevision) applyLayout(itemRows())
+        if (iconsChanged && inventoryLoaded) {
+            homePages?.updatePresentation()
+            rebuildDock()
+            drawerRefresh?.invoke()
+            warmIcons(apps)
+            measureIcons(SystemClock.elapsedRealtime())
+        }
     }
 
     override fun onPause() {
+        readerFocus.cancel()
         LauncherNotifications.onChange = null
         if (Store.runtime.getInt("page", -1) != page) Store.runtime.edit().putInt("page", page).apply()
         super.onPause()
@@ -285,6 +450,19 @@ class HomeActivity : BaseActivity() {
     override fun onSaveInstanceState(out: Bundle) {
         if (Diagnostics.enabled) android.util.Log.i("TJHomePerf", "Save page=$page")
         out.putInt("page", page)
+        out.putInt("dockPage",dockPage)
+        out.putString("tab",activeTab)
+        out.putString("lastApp",lastApp)
+        out.putBoolean("drawer",applications)
+        fun saveOrigin(name: String, point: Origin?) {
+            if (point == null) return
+            out.putString(name,point.identity)
+            out.putInt("${name}X",point.x)
+            out.putInt("${name}Y",point.y)
+            out.putString("${name}Tab",point.tab)
+        }
+        saveOrigin("homeOrigin",homeOrigin)
+        saveOrigin("drawerOrigin",drawerOrigin)
         out.putInt("pendingWidget", pendingWidget)
         out.putString("reconnecting", reconnecting)
         out.putString("iconTarget", iconTarget)
@@ -304,7 +482,9 @@ class HomeActivity : BaseActivity() {
         unregisterReceiver(profileChanges)
         appsApi.unregisterCallback(callback)
         executor.shutdownNow()
+        warmSession.incrementAndGet()
         iconLoads.shutdownNow()
+        loading.values.forEach { it.complete(null) }
         prefetch.shutdownNow()
         folderDialog?.dismiss()
         pickerDialog?.dismiss()
@@ -384,8 +564,7 @@ class HomeActivity : BaseActivity() {
                     val keys = list.map { it.key }.toSet()
                     (dirty + appIndex.keys.minus(keys)).distinct().forEach(::invalidateIcon)
                     if (currentIconPack.isNotEmpty() && affected.any { it.first == currentIconPack }) {
-                        iconGeneration.incrementAndGet()
-                        icons.evictAll()
+                        synchronized(icons) { iconGeneration.incrementAndGet(); icons.evictAll() }
                     }
                     val presentationChanged = apps.map { it.key to it.name } != list.map { it.key to it.name } || dirty.isNotEmpty() ||
                         iconPacks != packs || affected.any { it.first == currentIconPack }
@@ -396,6 +575,7 @@ class HomeActivity : BaseActivity() {
                     pruneRemovedApps(removed)
                     seedDock(list)
                     addNewApps(list)
+                    warmIcons(list)
                     if (presentationChanged) {
                         drawerRefresh?.invoke()
                         homePages?.updatePresentation()
@@ -406,7 +586,7 @@ class HomeActivity : BaseActivity() {
                         (if (folderDrawer) tabs() else layoutCache).firstOrNull { it.optString("id") == id }
                             ?.let { openFolder(it, folderDrawer, folderKey) }
                     }
-                    warmIcons(list)
+                    if (readyWatch == null) measureIcons(started)
                     Diagnostics.event("Apps", "Inventory: apps=${list.size}, cached=${icons.size()}, durationMs=${SystemClock.elapsedRealtime() - started}")
                 }
                 if (refreshAgain) { refreshAgain = false; reload() }
@@ -476,35 +656,127 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun invalidateIcon(key: String) {
-        iconVersions.merge(key, 1L, Long::plus)
-        icons.remove(key)
+        synchronized(icons) {
+            iconVersions.merge(key, 1L, Long::plus)
+            icons.remove(key)
+        }
     }
 
     private fun warmIcons(list: List<App>) {
-        if (prefetch.isShutdown) return
-        Diagnostics.event("Icons", "Prefetch apps=${list.size} cache=${icons.size()}")
-        prefetchJob?.cancel(true)
+        if (prefetch.isShutdown || list.isEmpty()) return
+        val session = warmSession.incrementAndGet()
         val generation = iconGeneration.get()
-        prefetchJob = prefetch.submit {
-            var requested = 0
-            list.forEach { app ->
-                if (Thread.currentThread().isInterrupted || generation != iconGeneration.get()) return@submit
-                if (icons.get(app.key) == null && loadCachedIcon(app, generation, iconVersions[app.key] ?: 0L) != null) requested++
+        val index = appIndex
+        val visible = layoutCache.filter { location(it, page, false) }
+        val dock = if (Store.bool("dock",true)) layoutCache.filter { location(it,dockPage,true) } else emptyList()
+        val neighbor = (page + direction).takeIf { it in 0 until pages } ?: (page - direction)
+        val nearby = layoutCache.filter { location(it,neighbor,false) }
+        fun keys(items: List<JSONObject>) = items.map { it.optString("key") }
+        fun previews(items: List<JSONObject>) = items.filter { it.optString("kind") == "folder" }.flatMap {
+            val children = members(it)
+            val side = previewSide(children.size, Store.int("iconSize",54))
+            children.take(if (it.optBoolean("cover")) 1 else side * side)
+        }
+        val first = priorityIcons(keys(visible),keys(dock),previews(visible),keys(nearby) + previews(nearby))
+            .mapNotNull { importedApp(it)?.key ?: index[it]?.key }.distinct()
+        fun current() = session == warmSession.get() && generation == iconGeneration.get() && !prefetch.isShutdown
+        prefetch.execute {
+            val ordered = first.toHashSet()
+            val rest = list.iterator()
+            for (key in first) {
+                if (!current()) return@execute
+                if (icons.get(key) == null) index[key]?.let { requestIcon(it, true).join() }
             }
-            Diagnostics.event("Icons", "Prefetch completed loaded=$requested size=${icons.size()}")
+            fun batch() {
+                repeat(8) {
+                    if (!current() || !rest.hasNext()) return
+                    val app = rest.next()
+                    if (app.key !in ordered && icons.get(app.key) == null) requestIcon(app, true)
+                }
+                if (current()) prefetch.schedule({ batch() }, 24L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
+            batch()
         }
     }
 
-    private fun currentIcon(key: String, generation: Long, version: Long) =
-        generation == iconGeneration.get() && version == (iconVersions[key] ?: 0L)
+    private fun currentIcon(request: IconRequest) = request.generation == iconGeneration.get() &&
+        request.version == (iconVersions[request.key] ?: 0L)
 
-    private fun loadCachedIcon(app: App, generation: Long, version: Long): Drawable? {
-        val icon = loadIcon(app)
-        if (currentIcon(app.key, generation, version)) icon?.constantState?.let { state ->
-            icons.put(app.key, state)
-            if (!currentIcon(app.key, generation, version) && icons.get(app.key) === state) icons.remove(app.key)
+    // UI binds and background warming share the same in-flight work, including failures.
+    private fun requestIcon(app: App, background: Boolean, request: IconRequest =
+        IconRequest(app.key, iconGeneration.get(), iconVersions[app.key] ?: 0L)
+    ): java.util.concurrent.CompletableFuture<LauncherIcon?> {
+        val pending = java.util.concurrent.CompletableFuture<LauncherIcon?>()
+        if (iconLoads.isShutdown) {
+            pending.complete(null)
+            return pending
         }
-        return icon
+        loading.putIfAbsent(request,pending)?.let { return it }
+        val task = Runnable {
+            try {
+                val icon = if (!currentIcon(request)) null else icons.get(app.key) ?: loadIcon(app)?.let { raw ->
+                    prepareIcon(resources, raw, dp(64).coerceIn(64,192)) { drawable ->
+                        if (app.info.user == Process.myUserHandle()) drawable
+                        else packageManager.getUserBadgedIcon(drawable, app.info.user)
+                    }
+                }
+                synchronized(icons) {
+                    if (icon != null && currentIcon(request)) icons.put(app.key,icon)
+                }
+                pending.complete(icon.takeIf { currentIcon(request) })
+            } catch (failure: Exception) {
+                Diagnostics.failure("Icons",failure)
+                pending.complete(null)
+            } finally {
+                loading.remove(request,pending)
+            }
+        }
+        if (background) task.run() else iconLoads.execute(task)
+        return pending
+    }
+
+    private fun currentPageView(): View? = (homePager?.getChildAt(0) as? RecyclerView)
+        ?.findViewHolderForAdapterPosition(page)?.itemView
+
+    // Count only attached views in the selected page and dock, including folder previews.
+    private fun measureIcons(start: Long) {
+        val mount = launcherMount ?: return
+        if (!Diagnostics.enabled) return
+        readyWatch?.let { if (mount.viewTreeObserver.isAlive) mount.viewTreeObserver.removeOnPreDrawListener(it) }
+        readyPage = page
+        readyStart = start
+        val watch = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (!inventoryLoaded || applications || swiping() || page != readyPage) return true
+                val visible = currentPageView() ?: return true
+                val dock = dockContainer
+                var failures = 0
+                var count = 0
+                for ((image,loaded) in readiness) {
+                    if (!image.isAttachedToWindow) continue
+                    var parent: View? = image
+                    while (parent != null && parent !== visible && parent !== dock) parent = parent.parent as? View
+                    if (parent == null) continue
+                    if (!loaded) return true
+                    count++
+                    if (image.drawable == null || failedIcons.containsKey(image)) failures++
+                }
+                mount.viewTreeObserver.removeOnPreDrawListener(this)
+                readyWatch = null
+                Diagnostics.event("Icons","VisibleReady page=$page dock=$dockPage views=$count fallback=$failures ms=${SystemClock.elapsedRealtime()-readyStart}")
+                return true
+            }
+        }
+        readyWatch = watch
+        mount.viewTreeObserver.addOnPreDrawListener(watch)
+        mount.invalidate()
+    }
+
+    private val failedIcons = java.util.WeakHashMap<ImageView,Boolean>()
+    private fun finishIcon(view: ImageView, success: Boolean) {
+        readiness[view] = true
+        if (success) failedIcons.remove(view) else failedIcons[view] = true
+        if (readyWatch != null) launcherMount?.invalidate()
     }
 
     private val siteLoads = Executors.newFixedThreadPool(2)
@@ -514,11 +786,12 @@ class HomeActivity : BaseActivity() {
     private fun loadSite(view: ImageView, key: String) {
         val url = importedTargets[key]?.optString("url").orEmpty()
         val manual = Store.text("icon_$key")
-        val cacheKey = if (manual.isBlank() || manual == "original") "site:$url" else "manual:$manual"
+        val generation = iconGeneration.get()
+        val cacheKey = "$generation:" + if (manual.isBlank() || manual == "original") "site:$url" else "manual:$manual"
         view.tag = cacheKey
-        icons.get(cacheKey)?.let { view.setImageDrawable(it.newDrawable(resources)); return }
+        icons.get(cacheKey)?.let { view.setImageDrawable(it.drawable(resources)); finishIcon(view,true); return }
         view.setImageResource(R.drawable.ui_web)
-        if (siteLoads.isShutdown || (siteRetry[cacheKey] ?: 0L) > SystemClock.elapsedRealtime()) return
+        if (siteLoads.isShutdown || (siteRetry[cacheKey] ?: 0L) > SystemClock.elapsedRealtime()) return finishIcon(view,false)
         val pending = siteRequests.getOrPut(cacheKey) { mutableListOf() }
         pending += WeakReference(view)
         if (pending.size != 1) return
@@ -526,41 +799,44 @@ class HomeActivity : BaseActivity() {
             val bitmap = runCatching { SiteIcons.load(applicationContext, url, manual) }.getOrNull()
             runOnUiThread {
                 val views = siteRequests.remove(cacheKey).orEmpty()
-                if (isDestroyed) return@runOnUiThread
+                if (isDestroyed || generation != iconGeneration.get()) return@runOnUiThread
                 if (bitmap == null) {
+                    views.forEach { ref -> ref.get()?.takeIf { it.tag == cacheKey }?.let { finishIcon(it,false) } }
                     siteRetry[cacheKey] = SystemClock.elapsedRealtime() + 60000L
                     return@runOnUiThread
                 }
                 val icon = android.graphics.drawable.BitmapDrawable(resources, bitmap)
-                icon.constantState?.let { icons.put(cacheKey, it) }
-                views.forEach { ref -> ref.get()?.takeIf { it.tag == cacheKey }?.setImageBitmap(bitmap) }
+                icon.constantState?.let { icons.put(cacheKey, LauncherIcon(it,false)) }
+                views.forEach { ref -> ref.get()?.takeIf { it.tag == cacheKey }?.let { it.setImageBitmap(bitmap); finishIcon(it,true) } }
             }
         }
     }
 
-    private fun loadInto(view: ImageView, targetKey: String) {
-        if (targetKey.startsWith("web:")) return loadSite(view, targetKey)
-        val key = importedApp(targetKey)?.key ?: targetKey
-        val cached = icons.get(key)
-        view.tag = key
-        if (cached != null) {
-            view.setImageDrawable(cached.newDrawable(resources))
-            return
+    private fun loadInto(view: ImageView, targetKey: String, frame: IconFrame? = null) {
+        readiness[view] = false
+        if (targetKey.startsWith("web:")) {
+            frame?.let { shapeIcon(it,false) }
+            return loadSite(view, targetKey)
         }
+        val key = importedApp(targetKey)?.key ?: targetKey
+        view.tag = key
+        fun deliver(image: ImageView, icon: LauncherIcon?) {
+            if (icon != null) {
+                frame?.let { shapeIcon(it, icon.adaptive) }
+                image.setImageDrawable(icon.drawable(resources))
+            }
+            finishIcon(image,icon != null)
+        }
+        icons.get(key)?.let { deliver(view,it); return }
         view.setImageResource(actionIcon(key))
-        val app = appIndex[key] ?: return
-        if (Diagnostics.detailed) Diagnostics.event("Icons", "Cache miss", key)
+        val app = appIndex[key] ?: return finishIcon(view,key.startsWith("action:"))
         if (iconLoads.isShutdown) return
-        val generation = iconGeneration.get()
-        val version = iconVersions[key] ?: 0L
+        val request = IconRequest(key,iconGeneration.get(),iconVersions[key] ?: 0L)
         val target = WeakReference(view)
-        iconLoads.execute {
-            val icon = icons.get(key)?.newDrawable(resources) ?: loadCachedIcon(app, generation, version)
+        requestIcon(app,false,request).thenAccept { icon ->
             runOnUiThread {
                 val image = target.get()
-                if (!isDestroyed && image?.tag == key && currentIcon(key, generation, version) && icon != null) {
-                    image.setImageDrawable(icon)
-                }
+                if (!isDestroyed && image != null && image.tag == key && currentIcon(request)) deliver(image,icon)
             }
         }
     }
@@ -692,11 +968,13 @@ class HomeActivity : BaseActivity() {
             return
         }
         val launchKey = selected.key
+        val origin = if (applications) drawerOrigin else homeOrigin
         val start = {
             try {
                 val options = if (Store.bool("launchAnimation") && Store.int("animation", 180) > 0)
                     ActivityOptions.makeCustomAnimation(this, R.anim.launch_enter, R.anim.launch_exit).toBundle() else null
                 appsApi.startMainActivity(selected.info.componentName, selected.info.user, null, options)
+                appOrigin = origin
                 lastApp = launchKey
                 val uses = Store.runtime.getInt("uses_$launchKey", 0)
                 Store.runtime.edit().putInt("uses_$launchKey", uses + 1).apply()
@@ -715,9 +993,14 @@ class HomeActivity : BaseActivity() {
         }
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
         val browser = target.optString("browserPackage")
+        fun launched() {
+            appOrigin = if (applications) drawerOrigin else homeOrigin
+            lastApp = target.optString("key")
+        }
         if (browser.isNotBlank()) {
             try {
                 startActivity(Intent(intent).setPackage(browser))
+                launched()
                 return
             } catch (_: android.content.ActivityNotFoundException) {
                 // The selected browser cannot handle this link on this device.
@@ -725,7 +1008,7 @@ class HomeActivity : BaseActivity() {
                 // Use Android's normal browser dispatch if the activity is inaccessible.
             }
         }
-        openSystem(intent)
+        if (openSystem(intent)) launched()
     }
 
     private fun authenticate(key: String, action: () -> Unit) {
@@ -781,7 +1064,11 @@ class HomeActivity : BaseActivity() {
             if (isDestroyed || isFinishing || wallpaperArgb == color) return
             val oldAccent = palette.accent
             wallpaperArgb = color
-            if (oldAccent != palette.accent) render() else applyWindow()
+            if (oldAccent != palette.accent && drawerLayer != null) {
+                discardDrawer()
+                if (applications) drawer()
+            }
+            applyWindow()
         }
         val listener = WallpaperManager.OnColorsChangedListener { colors, which ->
             if (which and WallpaperManager.FLAG_SYSTEM != 0) {
@@ -880,6 +1167,7 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun render() {
+        if (swiping()) { renderDue = true; return }
         val start = SystemClock.elapsedRealtime()
         try { renderContent() } finally {
             Diagnostics.event("Home", "Render drawer=$applications page=$page ms=${SystemClock.elapsedRealtime() - start}")
@@ -902,6 +1190,7 @@ class HomeActivity : BaseActivity() {
         val settingsChanged = settingsRevision != Store.settingsRevision
         if (drawerLayer != null && drawerStyle != currentDrawerStyle()) discardDrawer()
         settingsRevision = Store.settingsRevision
+        renderedSettings = Store.settings()
         homeRevision = Store.homeRevision
         layoutCache = itemRows()
         diagnoseLayout()
@@ -996,8 +1285,14 @@ class HomeActivity : BaseActivity() {
                 if (homePager !== pager) return
                 val next = position
                 val changed = page != next
+                if (changed) direction = if (next > page) 1 else -1
                 page = next
+                if (changed) {
+                    measureIcons(SystemClock.elapsedRealtime())
+                    warmIcons(apps)
+                }
                 updatePageChrome(page)
+                if (changed) { homeOrigin = null; readerFocus.cancel() }
                 if (changed && activeDrawerDrag != null) {
                     spokenTarget = null
                     speakDrag(pageLabel(page))
@@ -1121,6 +1416,17 @@ class HomeActivity : BaseActivity() {
     }
 
     private inner class TileColumn : LinearLayout(this@HomeActivity) {
+        var identity = ""
+        var refreshLabel: (() -> Unit)? = null
+        var refreshShape: (() -> Unit)? = null
+        override fun sendAccessibilityEventUnchecked(event: android.view.accessibility.AccessibilityEvent) {
+            if (event.eventType == android.view.accessibility.AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) remember(this)
+            super.sendAccessibilityEventUnchecked(event)
+        }
+        override fun performClick(): Boolean {
+            remember(this)
+            return super.performClick()
+        }
         init { orientation = VERTICAL }
         override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -1340,6 +1646,7 @@ class HomeActivity : BaseActivity() {
                 else tr("Next dock page", "Следующая страница док-бара", "Саҳифаи навбатии лавҳа"), homeControlColor()) {
                     dockPage = (dockPage + 1) % dockPages
                     rebuildDock()
+                    warmIcons(apps)
                 }, LinearLayout.LayoutParams(dp(48), dp(48)))
             dock.addView(controls)
         }
@@ -1379,7 +1686,9 @@ class HomeActivity : BaseActivity() {
             holder.bound = fingerprint
             frame.removeAllViews()
             val tileHeight = rowHeight
-            if (entry.appKey != null) frame.addView(tile(entry.appKey), FrameLayout.LayoutParams(-1, tileHeight))
+            if (entry.appKey != null) frame.addView(tile(entry.appKey).apply {
+                (this as TileColumn).identity = entry.identity
+            }, FrameLayout.LayoutParams(-1, tileHeight))
             else if (entry.folder != null) frame.addView(folderTile(entry.folder, drawer = true), FrameLayout.LayoutParams(-1, tileHeight))
             else if (entry.divider) frame.addView(View(this@HomeActivity).apply {
                 setBackgroundColor(palette.secondary)
@@ -1484,6 +1793,10 @@ class HomeActivity : BaseActivity() {
         val start = SystemClock.elapsedRealtime()
         val cached = drawerLayer != null
         val opening = !applications
+        if (opening) {
+            readerFocus.cancel()
+            drawerOrigin = null
+        }
         applications = true
         homeLayer?.apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -1629,12 +1942,30 @@ class HomeActivity : BaseActivity() {
         var anchors = emptyMap<String,Int>()
         var terms = ""
         fun jump(letter: String) {
-            anchors[letter]?.let { grid.scrollToPositionWithOffset(it, 0) }
+            val index = anchors[letter] ?: return
+            val identity = model.currentList.getOrNull(index)?.identity ?: return
+            grid.scrollToPositionWithOffset(index, 0)
+            if (screenReaderActive()) readerFocus.afterLayout(view) {
+                if (drawerList !== view || terms.isNotBlank() || view.hasPendingAdapterUpdates()) return@afterLayout null
+                val position = anchors[letter] ?: return@afterLayout null
+                val holder = view.findViewHolderForAdapterPosition(position) as? DrawerHolder
+                (holder?.frame?.getChildAt(0) as? TileColumn)?.takeIf { it.identity == identity }
+            }
         }
         val rail = LetterRail({
             val letters = anchors.keys.toList()
             if (letters.isNotEmpty()) choose(tr("Alphabet", "Алфавит", "Алифбо"), letters) { jump(letters[it]) }
         }, ::jump)
+        fun adjacent(step: Int) {
+            val index = grid.findFirstVisibleItemPosition()
+            val sections = anchors.entries.toList()
+            val here = sections.indexOfLast { it.value <= index }
+            sections.getOrNull(here + step)?.let { jump(it.key) }
+        }
+        customActions(rail,listOf(
+            tr("Previous letter","Предыдущая буква","Ҳарфи пешина") to { adjacent(-1) },
+            tr("Next letter","Следующая буква","Ҳарфи навбатӣ") to { adjacent(1) }
+        ))
         val layout = row()
         layout.addView(view, LinearLayout.LayoutParams(0, -1, 1f))
         layout.addView(rail, LinearLayout.LayoutParams(dp(27), -1))
@@ -1650,8 +1981,7 @@ class HomeActivity : BaseActivity() {
                 }
             }
         })
-        val locale = resources.configuration.locales[0]
-        val collator = java.text.Collator.getInstance(locale)
+        val alphabet = DrawerAlphabet(language())
         val empty = listOf(DrawerRow("empty", tr("No matches","Ничего не найдено","Натиҷа ёфт нашуд")))
         var generation = 0
         var allRows = emptyList<DrawerRow>()
@@ -1664,7 +1994,7 @@ class HomeActivity : BaseActivity() {
         fun filter(term: String, restore: Boolean) {
             val gen = ++generation
             terms = term
-            val rows = if (term.isBlank()) allRows else searchRows.filter { it.label.contains(term, true) }
+            val rows = if (term.isBlank()) allRows else alphabet.search(searchRows, term) { it.label }
             val result = rows.ifEmpty { empty }
             val oldPos = drawerScroll
             val oldOffset = drawerOffset
@@ -1693,7 +2023,7 @@ class HomeActivity : BaseActivity() {
             }
             val byLetter = linkedMapOf<String,Int>()
             alphabetical.forEachIndexed { index, row ->
-                byLetter.putIfAbsent(row.label.take(1).uppercase(locale).ifBlank { "#" }, prefix.size + index)
+                byLetter.putIfAbsent(alphabet.section(row.label), prefix.size + index)
             }
             letters = byLetter
             allRows = prefix + alphabetical
@@ -1730,7 +2060,7 @@ class HomeActivity : BaseActivity() {
                 DrawerRow("folder:${folder.optString("id")}", folder.optString("name"), folder = folder,
                     generation = version, memberVersions = members(folder).map { iconVersions[it] ?: 0L })
             }
-            alphabetical = visible.sortedWith { a,b -> collator.compare(a.label,b.label) }
+            alphabetical = alphabet.sorted(visible) { it.label }
             composeRows(true)
         }
         drawerRefresh = ::update
@@ -1750,6 +2080,7 @@ class HomeActivity : BaseActivity() {
     private fun mountLauncherContent(content: View) {
         val mount = launcherMount ?: FrameLayout(this).also { view ->
             launcherMount = view
+            readerFocus.observe(view)
             // Page and pending widget actions are stored separately. Never parcel RemoteViews or pager children.
             view.isSaveFromParentEnabled = false
             view.setOnDragListener { _, event -> handleDrawerDrag(view, event) }
@@ -2084,6 +2415,7 @@ class HomeActivity : BaseActivity() {
             isFocusable = true
             isClickable = true
             tag = key
+            identity = item?.optString("id")?.takeIf { it.isNotBlank() } ?: "app:$key"
             contentDescription = if (web) label + ", " + tr("Web shortcut", "Веб-ярлык", "Миёнбури веб") else label
             setPadding(dp(2), dp(4), dp(2), dp(2))
             background = ripple()
@@ -2095,21 +2427,8 @@ class HomeActivity : BaseActivity() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        val frame = android.widget.FrameLayout(this)
+        val frame = IconFrame()
         val iconSize = dp(Store.int("iconSize", 54).coerceIn(24, 68))
-        val provisionedShape = Store.text("iconShape", "default")
-        if (provisionedShape != "default" && (Store.bool("styleLegacyIcons",true) || app == null || isAdaptive(app))) {
-            val radius = when (provisionedShape) { "circle" -> 60; "square" -> 1; else -> 11 }
-            val fill = runCatching { Color.parseColor(Store.text("iconBack", "#E2F2E8")) }.getOrDefault(palette.surface)
-            frame.background = card(fill, radius).apply {
-                if (provisionedShape == "drop") {
-                    val round = (iconSize / 2f)
-                    cornerRadii = floatArrayOf(round, round, round, round, dp(3).toFloat(), dp(3).toFloat(), round, round)
-                }
-            }
-            image.setPadding(dp(3), dp(3), dp(3), dp(3))
-            frame.clipToOutline = true
-        }
         frame.addView(image, android.widget.FrameLayout.LayoutParams(-1, -1))
         val dynamic = if (Store.bool("dynamicIcons",false) && app != null && Store.text("icon_$key").isEmpty()) iconType(app) else null
         if (dynamic != null) {
@@ -2138,7 +2457,26 @@ class HomeActivity : BaseActivity() {
             image.setImageResource(actionIcon(key))
             if (key == "action:screenSearch") image.setColorFilter(if (item == null) palette.title else homeControlColor())
         }
-        else if (dynamic == null) loadInto(image, key)
+        else if (dynamic == null) loadInto(image, key, frame)
+        if (dynamic != null || key.startsWith("action:")) shapeIcon(frame,true)
+        view.refreshShape = { shapeIcon(frame,frame.tag == true) }
+        view.refreshLabel = {
+            val name = appName(key)
+            val target = badgeTargets[view]
+            target?.label = if (web) name + ", " + tr("Web shortcut","Веб-ярлык","Миёнбури веб") else name
+            refreshBadge(view)
+            (view.getChildAt(1) as? TextView)?.let { title ->
+                title.text = name
+                title.typeface = labelTypeface()
+                title.textSize = Store.int("labelSize",13).coerceIn(10,22).toFloat()
+                title.maxLines = Store.int("labelLines",1).coerceIn(1,2)
+                val color = runCatching { Color.parseColor(Store.text("labelColor")) }.getOrDefault(
+                    if (item != null && Store.bool("wallpaper",true)) Color.WHITE else palette.title)
+                title.setTextColor(if (member != null) Color.WHITE else color)
+                if (Store.bool("labelShadow",true)) title.setShadowLayer(2f,0f,1f,0xaa000000.toInt())
+                else title.setShadowLayer(0f,0f,0f,0)
+            }
+        }
         val direct = placementActions(key, item, member) + appActions(app, item, direct = true)
         customActions(view, direct + (tr("All app actions", "Все действия приложения", "Ҳамаи амалҳои барнома") to { appMenu(key, item, member) }))
         if (!locked())
@@ -2155,7 +2493,42 @@ class HomeActivity : BaseActivity() {
         else -> R.drawable.ic_launcher
     }
 
-    private fun isAdaptive(app: App) = icons.get(app.key)?.newDrawable() is android.graphics.drawable.AdaptiveIconDrawable
+    private inner class IconFrame : FrameLayout(this@HomeActivity) {
+        var resizeMask: ((Int) -> Unit)? = null
+        override fun onSizeChanged(w: Int,h: Int,oldw: Int,oldh: Int) {
+            super.onSizeChanged(w,h,oldw,oldh)
+            resizeMask?.invoke(minOf(w,h))
+        }
+    }
+
+    private fun shapeIcon(frame: IconFrame, adaptive: Boolean) {
+        frame.resizeMask = null
+        frame.tag = adaptive
+        val shape = Store.text("iconShape","default")
+        val enabled = shape != "default" && (adaptive || Store.bool("styleLegacyIcons",true))
+        frame.clipToOutline = enabled
+        if (!enabled) {
+            frame.background = null
+            return
+        }
+        val fill = runCatching { Color.parseColor(Store.text("iconBack","#E2F2E8")) }.getOrDefault(palette.surface)
+        val mask = card(fill, when (shape) { "circle" -> 60; "square" -> 1; else -> 11 })
+        frame.background = mask
+        fun resize(side: Int) {
+            if (frame.background !== mask) return
+            if (shape == "smooth") mask.cornerRadius = side * .265f
+            if (shape == "drop") {
+                val r = side / 2f
+                mask.cornerRadii = floatArrayOf(r,r,r,r,dp(3).toFloat(),dp(3).toFloat(),r,r)
+            }
+            frame.invalidateOutline()
+        }
+        if (shape == "smooth" || shape == "drop") {
+            resize(minOf(frame.width,frame.height))
+            frame.resizeMask = ::resize
+        }
+    }
+
     private fun iconType(app: App): String? {
         val name = app.info.componentName.flattenToString().lowercase(java.util.Locale.ROOT)
         return when {
@@ -2165,22 +2538,28 @@ class HomeActivity : BaseActivity() {
         }
     }
 
-    private data class BadgeTarget(val label: String, val keys: List<String>, val text: WeakReference<TextView>, val folder: Boolean)
+    private data class BadgeTarget(var label: String, val keys: List<String>, val text: WeakReference<TextView>, val folder: Boolean)
     private val badgeTargets = java.util.WeakHashMap<View, BadgeTarget>()
 
+    private fun styleBadge(badge: TextView) {
+        badge.background = card(runCatching { Color.parseColor(Store.text("badgeColor","#A42635")) }
+            .getOrDefault(0xffa42635.toInt()),20)
+        val position = Store.text("badgePosition",if (Store.bool("badgeLeft")) "topLeft" else "topRight")
+        badge.layoutParams = FrameLayout.LayoutParams(-2,-2,
+            (if (position.startsWith("bottom")) Gravity.BOTTOM else Gravity.TOP) or
+                (if (position.endsWith("Left")) Gravity.LEFT else Gravity.RIGHT))
+    }
+
     private fun bindBadge(view: View, frame: FrameLayout, label: String, keys: List<String>, folder: Boolean = false) {
-        val badge = text("", 11f).apply {
+        val badge = text("",11f).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            setPadding(dp(3), 0, dp(3), 0)
+            setPadding(dp(3),0,dp(3),0)
             setTextColor(Color.WHITE)
-            background = card(runCatching { Color.parseColor(Store.text("badgeColor", "#A42635")) }.getOrDefault(0xffa42635.toInt()), 20)
             gravity = Gravity.CENTER
         }
-        val position = Store.text("badgePosition", if (Store.bool("badgeLeft")) "topLeft" else "topRight")
-        frame.addView(badge, FrameLayout.LayoutParams(-2, -2,
-            (if (position.startsWith("bottom")) Gravity.BOTTOM else Gravity.TOP) or
-                (if (position.endsWith("Left")) Gravity.LEFT else Gravity.RIGHT)))
-        badgeTargets[view] = BadgeTarget(label, keys, WeakReference(badge), folder)
+        styleBadge(badge)
+        frame.addView(badge)
+        badgeTargets[view] = BadgeTarget(label,keys,WeakReference(badge),folder)
         refreshBadge(view)
     }
 
@@ -2200,8 +2579,11 @@ class HomeActivity : BaseActivity() {
         }
         val total = counts.values.sumOf(Int::toLong).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         badge.visibility = if (total > 0) View.VISIBLE else View.GONE
-        badge.textSize = Store.int("badgeSize", 13).coerceIn(8, 22).toFloat()
-        badge.text = if (Store.bool("badgeNumber")) if (total > 99) "99+" else total.toString() else "•"
+        val size = Store.int("badgeSize",13).coerceIn(8,22).toFloat()
+        if (badge.textSize != android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,size,resources.displayMetrics))
+            badge.textSize = size
+        val number = if (Store.bool("badgeNumber")) if (total > 99) "99+" else total.toString() else "•"
+        if (badge.text.toString() != number) badge.text = number
         val speech = if (target.folder && total > 0) listOf(badgeSpeech(BadgeKind.GENERAL, total))
             else counts.filterValues { it > 0 }.map { (kind, count) -> badgeSpeech(kind, count) }
         val description = (listOf(target.label) + speech).joinToString(", ")
@@ -2260,7 +2642,7 @@ class HomeActivity : BaseActivity() {
                 if (drawable != null) return drawable
             }
         }
-        return runCatching { app.info.getBadgedIcon(resources.displayMetrics.densityDpi) }
+        return runCatching { app.info.getIcon(resources.displayMetrics.densityDpi) }
             .onFailure { Diagnostics.failure("Icons", it) }.getOrNull()
     }
 
@@ -2491,12 +2873,12 @@ class HomeActivity : BaseActivity() {
     private var folderKey: String? = null
 
     private fun focusFolder(dialog: Dialog, view: View) {
-        view.post {
+        if (screenReaderActive()) readerFocus.afterLayout(view) {
+            view.takeIf { dialog.isShowing && folderDialog === dialog }
+        } else view.post {
             if (dialog.isShowing && view.isAttachedToWindow) {
                 view.isFocusableInTouchMode = true
                 view.requestFocus()
-                if (screenReaderActive()) view.performAccessibilityAction(
-                    android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
             }
         }
     }
@@ -2512,6 +2894,10 @@ class HomeActivity : BaseActivity() {
         folderDialog?.dismiss()
         val dialog = fullScreenDialog()
         folderDialog = dialog
+        val source = if (drawer) drawerOrigin else homeOrigin
+        val id = folder.optString("id")
+        val identity = if (drawer) "folder:$id" else id
+        folderOrigin = source?.copy(identity = identity) ?: Origin(page,dockPage,activeTab,identity,drawer,0,0)
         folderId = folder.optString("id")
         folderDrawer = drawer
         folderKey = resumeKey
@@ -2520,6 +2906,10 @@ class HomeActivity : BaseActivity() {
                 folderDialog = null
                 folderId = null
                 folderKey = null
+                val origin = folderOrigin
+                folderOrigin = null
+                if (!isDestroyed && !isFinishing && origin?.drawer == applications && activeDrawerDrag == null)
+                    restoreFocus(origin)
             }
         }
         dialog.window?.apply {
@@ -2617,6 +3007,7 @@ class HomeActivity : BaseActivity() {
             }
             accepted
         }
+        readerFocus.observe(content)
         dialog.setContentView(content)
         if (!dialog.isShowing) dialog.show()
         dialog.window?.setLayout(-1,-1)
@@ -2674,6 +3065,7 @@ class HomeActivity : BaseActivity() {
 
     private fun folderTile(folder: JSONObject, drawer: Boolean = false): View = TileColumn().apply {
         setPadding(dp(2),dp(4),dp(2),dp(2))
+        identity = if (drawer) "folder:${folder.optString("id")}" else folder.optString("id")
         val cover = folder.optBoolean("cover")
         val entries = members(folder)
         val first = entries.firstOrNull()
@@ -2690,7 +3082,7 @@ class HomeActivity : BaseActivity() {
             loadInto(coverImage, first)
             icon.addView(coverImage, FrameLayout.LayoutParams(-1,-1))
         } else {
-            val side = if (entries.size > 4 && size >= dp(48)) 3 else 2
+            val side = previewSide(entries.size,Store.int("iconSize",54))
             val rounding = Store.int("folderCorner",36).coerceIn(0,36) / 36f
             val shape = android.graphics.drawable.GradientDrawable().apply {
                 setColor(0xff202632.toInt())
@@ -2735,6 +3127,13 @@ class HomeActivity : BaseActivity() {
         val label = tr("Folder","Папка","Ҷузвдон") + " " + folder.optString("name") +
             if (cover) ", " + tr("cover mode","режим обложки","ҳолати ҷилд") else ""
         bindBadge(this, icon, label, entries, folder = true)
+        refreshLabel = {
+            (getChildAt(1) as? TextView)?.let { title ->
+                title.typeface = labelTypeface()
+                title.textSize = Store.int("labelSize",13).coerceIn(10,22).toFloat()
+                title.maxLines = Store.int("labelLines",1).coerceIn(1,2)
+            }
+        }
         setOnClickListener { if (cover && first != null) targetApp(first) else openFolder(folder,drawer) }
         setOnLongClickListener { if (cover) openFolder(folder,drawer) else folderMenu(folder,drawer); true }
         customActions(this, listOf(tr("Open folder","Открыть папку","Кушодани ҷузвдон") to { openFolder(folder,drawer) }) +
@@ -2966,7 +3365,13 @@ class HomeActivity : BaseActivity() {
         if (choices.isNotEmpty()) choose(appName(key), choices.map { it.first }) { choices[it].second() }
     }
 
-    private fun refreshAppPresentation(key: String) {
+    private fun refreshAppPresentation(key: String, labelOnly: Boolean = false) {
+        if (labelOnly) {
+            badgeTargets.keys.toList().filterIsInstance<TileColumn>().filter { it.tag == key }
+                .forEach { it.refreshLabel?.invoke() }
+            drawerRefresh?.invoke()
+            return
+        }
         invalidateIcon(key)
         if (key.startsWith("web:")) {
             val id = folderId
@@ -2993,7 +3398,7 @@ class HomeActivity : BaseActivity() {
                 else {
                     Store.change("label_$key" to updated)
                     dialog.dismiss()
-                    refreshAppPresentation(key)
+                    refreshAppPresentation(key, labelOnly = true)
                 }
             }
             body.button(tr("Choose a new icon","Выбрать новый значок","Интихоби нишонаи нав")) {
@@ -3011,7 +3416,7 @@ class HomeActivity : BaseActivity() {
             body.button(tr("Restore the original name","Вернуть исходное имя","Барқарории номи аслӣ")) {
                 Store.change("label_$key" to null)
                 dialog.dismiss()
-                refreshAppPresentation(key)
+                refreshAppPresentation(key, labelOnly = true)
             }
         }
     }
@@ -3296,6 +3701,7 @@ class HomeActivity : BaseActivity() {
         val item = JSONObject().put("id", UUID.randomUUID().toString()).put("page", page.coerceAtLeast(0)).put("kind", "widget")
             .put("widgetId", pendingWidget).put("width", width).put("height", height)
             .put("label", info.loadLabel(packageManager)).put("provider", info.provider.flattenToString())
+            .put("widgetProfile",users.getSerialNumberForUser(info.profile))
         val current = itemRows()
         val original = current.firstOrNull { it.optString("id") == reconnecting }
         pendingWidget = -1
@@ -3325,6 +3731,7 @@ class HomeActivity : BaseActivity() {
 
     @Suppress("DEPRECATION")
     private fun applyWidgetSize(widget: AppWidgetHostView, widthDp: Int, heightDp: Int) {
+        if (swiping()) { deferredSizes[widget] = widthDp to heightDp; return }
         runCatching { widget.updateAppWidgetSize(null, widthDp, heightDp, widthDp, heightDp) }
             .onFailure { Diagnostics.failure("Widget", it) }
     }
@@ -3359,11 +3766,42 @@ class HomeActivity : BaseActivity() {
         }
     }
 
+    private fun replaceDeferredWidget(slot: View, item: JSONObject) {
+        if (swiping() || deferredWidgets[slot] !== item) return
+        val parent = slot.parent as? ViewGroup ?: return
+        val index = parent.indexOfChild(slot)
+        if (index < 0) return
+        deferredWidgets.remove(slot)
+        val widget = hosted(item)
+        parent.removeViewAt(index)
+        parent.addView(widget,index)
+    }
+
     private fun hosted(item: JSONObject): View {
+        if (swiping()) {
+            val slot = FrameLayout(this)
+            deferredWidgets[slot] = item
+            slot.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    v.post { if (v.isAttachedToWindow) replaceDeferredWidget(v,item) }
+                }
+                override fun onViewDetachedFromWindow(v: View) = Unit
+            })
+            return slot
+        }
         val widgetId = item.optInt("widgetId", -1)
-        val info = runCatching { widgetManager.getAppWidgetInfo(widgetId) }.onFailure { Diagnostics.failure("Widget", it) }.getOrNull()
+        val info = if (widgetId < 0) null else runCatching { widgetManager.getAppWidgetInfo(widgetId) }
+            .onFailure { Diagnostics.failure("Widget", it) }.getOrNull()?.takeIf { provider ->
+                val expected = item.optString("provider")
+                (expected.isEmpty() || expected == provider.provider.flattenToString()) &&
+                    (!item.has("widgetProfile") || item.optLong("widgetProfile") == users.getSerialNumberForUser(provider.profile))
+            }
         val label = item.optString("label").ifBlank { tr("Widget", "Виджет", "Виҷет") }
-        val widget = info?.let { provider ->
+        val reused = widgetViews[widgetId]?.get()?.takeIf { view ->
+            info != null && view.appWidgetId == widgetId && view.appWidgetInfo?.provider == info.provider &&
+                view.appWidgetInfo?.profile == info.profile
+        }
+        val widget = reused ?: info?.let { provider ->
             runCatching { host.createView(this, widgetId, provider) }.onFailure { Diagnostics.failure("Widget", it) }.getOrNull()
         }
         if (widget == null && item.has("row") && item.has("col") && label == "Часы и дата") {
@@ -3377,9 +3815,12 @@ class HomeActivity : BaseActivity() {
                 customActions(this, widgetActions(item, label, direct = true))
             }
         }
+        (widget.parent as? ViewGroup)?.removeView(widget)
         widgetViews[widgetId] = WeakReference(widget)
-        if (Store.bool("fullWidgets")) widget.setPadding(0, 0, 0, 0)
-        widget.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+        val padding = if (Store.bool("fullWidgets")) android.graphics.Rect() else
+            AppWidgetHostView.getDefaultPaddingForWidget(this,requireNotNull(info).provider,null)
+        widget.setPadding(padding.left,padding.top,padding.right,padding.bottom)
+        if (reused == null) widget.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                 val widthPx = right - left
                 val heightPx = bottom - top
                 if (widthPx > 0 && heightPx > 0 && (widthPx != oldRight - oldLeft || heightPx != oldBottom - oldTop)) {
@@ -3702,13 +4143,7 @@ class HomeActivity : BaseActivity() {
         homePager?.isUserInputEnabled = true
         if (wasOpen) applyWindow()
         if (!announce) return
-        if (screenReaderActive()) pageIndicator?.post {
-            if (root === home && folderDialog == null && home.isAttachedToWindow) {
-                pageIndicator?.performAccessibilityAction(
-                    android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
-            }
-        }
-        announceNavigation(homeAnnouncement())
+        if (screenReaderActive()) restoreFocus(homeOrigin)
     }
 
     private fun closeDrawer() {
@@ -3744,6 +4179,7 @@ class HomeActivity : BaseActivity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) readerFocus.cancel()
         if (closingDrawer) return true
         if (choosing != null) return super.dispatchTouchEvent(event)
         when (event.actionMasked) {

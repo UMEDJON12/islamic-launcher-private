@@ -447,6 +447,7 @@ class SettingsActivity : BaseActivity() {
         choice(tr("Icon shape", "Форма значка", "Шакли нишона"), "iconShape", listOf(
             "default" to tr("Default", "Стандартная", "Пешфарз"), "circle" to tr("Circle", "Круг", "Доира"),
              "square" to tr("Square", "Квадрат", "Мураббаъ"), "rounded" to tr("Rounded square", "Скруглённый квадрат", "Мураббаъи гирд"),
+            "smooth" to tr("Soft corners", "Плавные углы", "Кунҷҳои ҳамвор"),
             "drop" to tr("Drop", "Капля", "Қатра")), "default")
         val packs = listOf("org.adw.launcher.THEMES", "com.novalauncher.THEME").flatMap { action ->
             @Suppress("DEPRECATION")

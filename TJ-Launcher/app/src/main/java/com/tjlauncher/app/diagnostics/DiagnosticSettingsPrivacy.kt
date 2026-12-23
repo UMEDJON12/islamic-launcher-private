@@ -8,7 +8,7 @@ internal object DiagnosticSettingsPrivacy {
     private val appScopedPrefixes = listOf("icon_", "lock_", "hide_", "label_")
     private val uiChoices = mapOf(
         "theme" to setOf("system", "light", "dark"),
-        "iconShape" to setOf("default", "circle", "square", "rounded", "drop"),
+        "iconShape" to setOf("default", "circle", "square", "rounded", "smooth", "drop"),
         "badgePosition" to setOf("topLeft", "topRight", "bottomLeft", "bottomRight"),
         "widgetResizeMode" to setOf("auto", "frame", "dialog"),
         "effect" to setOf("none", "fade", "slide", "scale"),
