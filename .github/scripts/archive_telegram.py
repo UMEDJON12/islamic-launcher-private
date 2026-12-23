@@ -1,4 +1,4 @@
-"""Upload the already published release files to the private Telegram forum."""
+"""Upload the already verified release files to their dedicated Telegram forum topics."""
 import asyncio
 import html
 import logging
@@ -13,24 +13,31 @@ from telethon import TelegramClient, functions, types
 from telethon.sessions import StringSession
 
 
-def release_files():
-    if "VERIFIED_APK" in os.environ:
-        apk = Path(os.environ["VERIFIED_APK"])
-    else:
-        apk, = Path(os.environ["APK_DIR"]).glob("*.apk")
-    archive, = Path(os.environ["SOURCE_DIR"]).glob(
-        os.environ.get("SOURCE_PATTERN", "*-Full-Source-PRIVATE.zip")
-    )
-    second = Path(os.environ["SECOND_APK"])
-    if apk.suffix != ".apk" or second.suffix != ".apk":
-        raise ValueError("Expected an APK")
-    for path in (apk, second, archive):
-        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
-            raise ValueError("Invalid release file")
+def _check_zip(archive: Path, own_project: str, other_project: str):
+    if archive.is_symlink() or not archive.is_file() or not archive.stat().st_size:
+        raise ValueError(f"Invalid archive for {own_project}")
     with ZipFile(archive) as source:
         if not source.filelist or any(item.flag_bits & 1 for item in source.filelist):
-            raise ValueError("Expected a plain source ZIP")
-    return apk, second, archive
+            raise ValueError("Expected a plain unencrypted source ZIP")
+        names = source.namelist()
+        if not any(name.startswith(f"{own_project}/") for name in names):
+            raise ValueError(f"Missing {own_project}/ in {archive.name}")
+        if any(name.startswith(f"{other_project}/") or other_project in name for name in names):
+            raise ValueError(f"Unexpected {other_project} files in {archive.name}")
+
+
+def release_files():
+    launcher_apk = Path(os.environ["VERIFIED_APK"])
+    muslim_apk = Path(os.environ["SECOND_APK"])
+    source_dir = Path(os.environ["SOURCE_DIR"])
+    launcher_zip, = source_dir.glob("TJ-Launcher-*-Full-Source-PRIVATE.zip")
+    muslim_zip, = source_dir.glob("Muslim-TJ-*-Full-Source-PRIVATE.zip")
+    for apk in (launcher_apk, muslim_apk):
+        if apk.suffix != ".apk" or apk.is_symlink() or not apk.is_file() or not apk.stat().st_size:
+            raise ValueError("Invalid APK file")
+    _check_zip(launcher_zip, "TJ-Launcher", "Muslim-TJ")
+    _check_zip(muslim_zip, "Muslim-TJ", "TJ-Launcher")
+    return launcher_apk, muslim_apk, launcher_zip, muslim_zip
 
 
 def version(apk):
@@ -87,9 +94,11 @@ async def destination(client, chat_id, title, topic_id):
 async def main():
     logging.disable(logging.CRITICAL)
     chat_id = int(os.environ["TG_ARCHIVE_CHAT_ID"])
-    apk, second, archive = release_files()
-    label = f"TJ Launcher {version(apk)}"
-    source_caption = f"{label} и Muslim TJ — исходный код и ключи"
+    launcher_apk, muslim_apk, launcher_zip, muslim_zip = release_files()
+    launcher_ver = version(launcher_apk)
+    muslim_ver = version(muslim_apk)
+    launcher_label = f"TJ Launcher {launcher_ver}"
+    muslim_label = f"Muslim TJ {muslim_ver}"
     run = (f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
            f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
     client = TelegramClient(
@@ -112,22 +121,23 @@ async def main():
             await destination(client, chat_id, title, topic_id)
         apk_type = "application/vnd.android.package-archive"
         sends = (
-            (apk, apk_type, launcher_title, f'{html.escape(label)}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
-            (second, apk_type, muslim_title,
-             f'Muslim TJ {html.escape(version(second))}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
-            (archive, "application/zip", launcher_title, html.escape(source_caption)),
-            (archive, "application/zip", muslim_title, html.escape(source_caption)),
+            (launcher_apk, apk_type, launcher_title,
+             f'{html.escape(launcher_label)}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
+            (launcher_zip, "application/zip", launcher_title,
+             html.escape(f"{launcher_label} — исходный код и ключи")),
+            (muslim_apk, apk_type, muslim_title,
+             f'{html.escape(muslim_label)}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
+            (muslim_zip, "application/zip", muslim_title,
+             html.escape(f"{muslim_label} — исходный код и ключи")),
         )
-        uploads = {}
         for path, mime, title, caption in sends:
-            filename = path.name.replace("-full-source.zip", "-Full-Source-PRIVATE.zip")
-            if path not in uploads:
-                uploads[path] = await client.upload_file(str(path), file_name=filename)
+            filename = path.name
+            upload = await client.upload_file(str(path), file_name=filename)
             # Recheck access after the long upload, immediately before publishing.
             topic_id = topic_ids[title]
             group = await destination(client, chat_id, title, topic_id)
             message = await client.send_file(
-                group, uploads[path], force_document=True, mime_type=mime,
+                group, upload, force_document=True, mime_type=mime,
                 attributes=[types.DocumentAttributeFilename(filename)],
                 caption=caption, parse_mode="html", reply_to=topic_id,
             )

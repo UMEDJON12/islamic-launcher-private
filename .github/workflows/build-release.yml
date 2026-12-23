@@ -102,9 +102,14 @@ jobs:
           umask 077
           dir="$RUNNER_TEMP/private-backup"
           mkdir -m 700 "$dir"
-          archive="$dir/TJ-Launcher-Muslim-TJ-$VERSION-Full-Source-PRIVATE.zip"
-          git archive --format=zip -o "$archive" "$GITHUB_SHA"
-          python3 -I .github/scripts/backup_pair.py "$archive"
+          pack_app() {
+            local project=$1 package=$2 other=$3
+            local archive="$dir/$project-$VERSION-Full-Source-PRIVATE.zip"
+            git archive --format=zip -o "$archive" "$GITHUB_SHA" -- "$project" .github/scripts/make_update_manifest.py README.md .gitignore
+            python3 -I .github/scripts/backup_pair.py "$archive" "$project" "$package" "$other"
+          }
+          pack_app TJ-Launcher com.tjlauncher.app Muslim-TJ
+          pack_app Muslim-TJ com.muslimtj.app TJ-Launcher
 
       - name: Upload only to the private backup repository
         if: ${{ inputs.publish_private_release }}
@@ -118,14 +123,17 @@ jobs:
           vault=UMEDJON12/umedjon-private-backups
           [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
           ref="$TAG"
-          archive="$RUNNER_TEMP/private-backup/TJ-Launcher-Muslim-TJ-$VERSION-Full-Source-PRIVATE.zip"
-          test -s "$archive"
+          archives=(
+            "$RUNNER_TEMP/private-backup/TJ-Launcher-$VERSION-Full-Source-PRIVATE.zip"
+            "$RUNNER_TEMP/private-backup/Muslim-TJ-$VERSION-Full-Source-PRIVATE.zip"
+          )
+          for archive in "${archives[@]}"; do test -s "$archive"; done
           # Reject a renamed, replaced or non-private destination.
           [[ "$(gh api "repos/$vault" --jq '.id == 1504704130 and .private and .visibility == "private" and .full_name == "UMEDJON12/umedjon-private-backups"')" == true ]]
           if gh release view "$ref" -R "$vault" >/dev/null 2>&1; then
-            gh release upload "$ref" "$archive" -R "$vault" --clobber
+            gh release upload "$ref" "${archives[@]}" -R "$vault" --clobber
           else
-            gh release create "$ref" "$archive" -R "$vault" --title "$ref" --notes "$GITHUB_REPOSITORY@$GITHUB_SHA"
+            gh release create "$ref" "${archives[@]}" -R "$vault" --title "$ref" --notes "$GITHUB_REPOSITORY@$GITHUB_SHA"
           fi
           echo "https://github.com/$vault/releases/tag/$ref" | tee -a "$GITHUB_STEP_SUMMARY"
 
