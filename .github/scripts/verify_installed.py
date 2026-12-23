@@ -68,9 +68,9 @@ def check():
     for package in (HOME, CENTER):
         assert shell("pm", "path", package).startswith("package:")
     print("PASS side-by-side installation")
-    widgets = shell("dumpsys", "appwidget")
+    widgets = shell("pm", "query-receivers", "--brief", "-a", "android.appwidget.action.APPWIDGET_UPDATE", "--user", "0")
     for provider in ("Next", "Strip", "Clock", "Compact", "Detail"):
-        assert (CENTER + ".widgets." + provider + "Widget" in widgets or CENTER + "/.widgets." + provider + "Widget" in widgets), provider
+        assert CENTER + "/" + CENTER + ".widgets." + provider + "Widget" in widgets or CENTER + "/.widgets." + provider + "Widget" in widgets, (provider, widgets)
     print("PASS five registered widget providers")
     center = start(CENTER + "/.IslamicActivity")
     for title in ("Prayer schedule", "Dhikr", "Qibla compass", "Hijri calendar", "Moon and Hilal", "Settings"):
