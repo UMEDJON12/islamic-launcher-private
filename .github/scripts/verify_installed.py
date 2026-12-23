@@ -126,11 +126,13 @@ def check_returns():
     find("Next prayer", home)
     pid = shell("pidof", HOME)
     shell("logcat", "-b", "main", "-c")
+    times = []
     for key in ("BACK", "HOME"):
         tap("Open app drawer", home)
         tap("Muslim TJ", ui(compressed=True))
         find("Prayer schedule")
         print("Testing", key, "from", shell("dumpsys window | grep mCurrentFocus"))
+        times.append((key, shell("date +%H:%M:%S.%3N")))
         shell("input", "keyevent", key)
         home = ui()
         find("Page 2 of 2", home)
@@ -139,6 +141,7 @@ def check_returns():
         assert pid == shell("pidof", HOME)
     shell("input", "keyevent", "APP_SWITCH")
     ui()
+    times.append(("RECENTS", shell("date +%H:%M:%S.%3N")))
     shell("input", "keyevent", "HOME")
     home = ui()
     find("Next prayer", home)
@@ -150,6 +153,7 @@ def check_returns():
     shell("input", "swipe", 935, 970, 190, 970, 320)
     find("Page 2 of 2")
     print("PASS horizontal navigation both ways")
+    return times
 
 
 def launcher_settings():
@@ -163,7 +167,7 @@ def launcher_settings():
     return settings
 
 
-def check_diagnostics():
+def check_diagnostics(times):
     tap("Diagnostics", launcher_settings())
     tap("Save log to Downloads")
     find("Share log")
@@ -175,6 +179,10 @@ def check_diagnostics():
     print("PASS diagnostic export, listener=true",
           "HomeActivity.saveState:", events.count("HomeActivity saveState"),
           "HomeActivity delays above 150 ms:", delays)
+    print("Return key timestamps:", times)
+    for line in events.splitlines():
+        if re.search(r"\[(mainMonitor|Home)\]|\[Activity\] HomeActivity ", line):
+            print(line[:160])
     if any(ms > 200 for ms in delays):
         print("::warning::Main thread delay above 200 ms during emulator testing")
 
@@ -272,8 +280,8 @@ def check():
     check_profile()
     back()
     back()
-    check_returns()
-    check_diagnostics()
+    times = check_returns()
+    check_diagnostics(times)
     assert "Process: " + HOME + "," not in shell("logcat -d -b crash")
 
 
