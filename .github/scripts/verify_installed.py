@@ -151,12 +151,20 @@ def check_returns():
     assert pid == shell("pidof", HOME)
     print(shell("logcat -d -s TJHomePerf:I"))
     print("PASS widget, page, Back, Home and Recents")
-    shell("input", "swipe", 190, 970, 935, 970, 320)
-    find("Page 1 of 2")
-    shell("input", "swipe", 935, 970, 190, 970, 320)
-    find("Page 2 of 2")
-    print("PASS horizontal navigation both ways")
     return times
+
+
+def check_swipes():
+    find("Page 2 of 2")
+    for start, end, page in [(105, 975, 1), (975, 105, 2)]:
+        shell("input", "swipe", start, 970, end, 970, 450)
+        label = f"Page {page} of 2"
+        result = ui(compressed=True)
+        # The page indicator is updated by ViewPager2.onPageSelected.
+        if label not in result:
+            result = ui(compressed=True)
+        find(label, result)
+    print("PASS horizontal navigation both ways")
 
 
 def launcher_settings():
@@ -285,6 +293,9 @@ def check():
     back()
     times = check_returns()
     check_diagnostics(times)
+    back()
+    back()
+    check_swipes()
     assert "Process: " + HOME + "," not in shell("logcat -d -b crash")
 
 
