@@ -25,7 +25,6 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.concurrent.Executors
 
 /** Checks the public updates repository, downloads a verified APK and hands it to the system installer. */
@@ -36,12 +35,14 @@ object UpdateManager {
     private const val PREFS = "app_updates"
     private const val AUTO = "auto_check"
     private const val NOTIFIED = "notified_code"
+    private const val LAST_CHECK = "last_auto_check"
     private const val CHANNEL = "app_updates"
     private const val NOTIFICATION = 740101
     private const val JOB = 740102
     private const val POLL_MS = 6L * 60 * 60 * 1000
+    private const val QUIET_CHECK_MS = 24L * 60 * 60 * 1000
 
-    enum class Phase { IDLE, CHECKING, DOWNLOADING, READY, INSTALLING }
+    enum class Phase { IDLE, CHECKING, DOWNLOADING, VERIFYING, READY, INSTALLING }
 
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -53,13 +54,21 @@ object UpdateManager {
     @Volatile private var cancelled = false
     @Volatile private var ready: File? = null
     @Volatile var listener: (() -> Unit)? = null
+    @Volatile var progressListener: (() -> Unit)? = null
 
     private fun changed() { main.post { listener?.invoke() } }
+    private fun progressChanged() { main.post { progressListener?.invoke() } }
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     fun autoCheck(c: Context) = prefs(c).getBoolean(AUTO, true)
     fun setAutoCheck(c: Context, value: Boolean) {
         prefs(c).edit().putBoolean(AUTO, value).apply()
         if (value) schedule(c) else c.getSystemService(JobScheduler::class.java).cancel(JOB)
+    }
+
+    fun percent(): Int {
+        val total = available?.size ?: return 0
+        if (total <= 0L) return 0
+        return (received * 100 / total).toInt().coerceIn(0, 100)
     }
 
     @Suppress("DEPRECATION")
@@ -87,6 +96,7 @@ object UpdateManager {
         }
         return out.toByteArray()
     }
+
     private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     /** Blocking. Returns a newer, applicable release or null. */
@@ -109,12 +119,13 @@ object UpdateManager {
     }
 
     fun check(c: Context) {
-        if (phase == Phase.CHECKING || phase == Phase.DOWNLOADING || phase == Phase.INSTALLING) return
+        if (phase == Phase.CHECKING || phase == Phase.DOWNLOADING || phase == Phase.VERIFYING || phase == Phase.INSTALLING) return
         val app = c.applicationContext
         phase = Phase.CHECKING; error = null; upToDate = false; changed()
         io.execute {
             try {
                 val spec = fetch(app)
+                prefs(app).edit().putLong(LAST_CHECK, System.currentTimeMillis()).apply()
                 if (spec?.code != available?.code) { ready?.delete(); ready = null }
                 available = spec
                 upToDate = spec == null
@@ -128,13 +139,35 @@ object UpdateManager {
         }
     }
 
+    /** Quietly checks once per day when the main screen opens, without dialogs or startup delay. */
+    fun checkQuietly(c: Context) {
+        val app = c.applicationContext
+        if (!autoCheck(app) || phase != Phase.IDLE) return
+        val now = System.currentTimeMillis()
+        if (now - prefs(app).getLong(LAST_CHECK, 0L) < QUIET_CHECK_MS) return
+        prefs(app).edit().putLong(LAST_CHECK, now).apply()
+        io.execute {
+            try {
+                val spec = fetch(app)
+                if (spec != null) {
+                    if (spec.code != available?.code) { ready?.delete(); ready = null }
+                    available = spec
+                    upToDate = false
+                    notifyAvailable(app, spec)
+                    changed()
+                }
+            } catch (_: Exception) { }
+        }
+    }
+
     fun cancel() { cancelled = true }
 
     fun download(c: Context) {
         val spec = available ?: return
-        if (phase == Phase.DOWNLOADING || phase == Phase.INSTALLING) return
+        if (phase == Phase.DOWNLOADING || phase == Phase.VERIFYING || phase == Phase.INSTALLING) return
         val app = c.applicationContext
         cancelled = false; error = null; received = 0; phase = Phase.DOWNLOADING; changed()
+        UpdateDownloadService.start(app)
         io.execute {
             val dir = File(app.cacheDir, "updates").apply { mkdirs() }
             dir.listFiles()?.forEach { it.delete() }
@@ -160,10 +193,12 @@ object UpdateManager {
                                 received += count
                                 if (received > spec.size) throw IOException("The file is larger than announced")
                                 val now = System.currentTimeMillis()
-                                if (now - lastReport > 250) { lastReport = now; changed() }
+                                if (now - lastReport > 250) { lastReport = now; progressChanged() }
                             }
                         }
                     }
+                    progressChanged()
+                    phase = Phase.VERIFYING; changed()
                     if (received != spec.size) throw IOException("The file size does not match")
                     if (digest.digest().joinToString("") { "%02x".format(it) } != spec.sha256) throw IOException("Checksum mismatch")
                 } finally { connection.disconnect() }
@@ -176,6 +211,8 @@ object UpdateManager {
                 part.delete()
                 error = if (cancelled) null else (e.message ?: e.javaClass.simpleName)
                 phase = Phase.IDLE
+            } finally {
+                UpdateDownloadService.stop(app)
             }
             changed()
         }

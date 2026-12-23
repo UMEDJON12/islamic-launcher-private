@@ -215,6 +215,7 @@ class HomeActivity : BaseActivity() {
         appsApi.registerCallback(callback)
         render()
         if (saved == null) com.tjlauncher.app.settings_backup.OnboardingActivity.begin(this)
+        if (saved == null) com.tjlauncher.app.updates.UpdateManager.checkQuietly(this)
     }
 
     override fun onStart() {

@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
@@ -91,5 +92,6 @@
             <activity android:name=".updates.UpdatesActivity" android:exported="false" />
         <receiver android:name=".updates.UpdateManager$InstallResult" android:exported="false" />
         <service android:name=".updates.UpdateManager$UpdateJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+            <service android:name=".updates.UpdateDownloadService" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>
 </manifest>
