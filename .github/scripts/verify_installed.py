@@ -145,6 +145,11 @@ def check_returns():
     assert pid == shell("pidof", HOME)
     print(shell("logcat -d -s TJHomePerf:I"))
     print("PASS widget, page, Back, Home and Recents")
+    shell("input", "swipe", 190, 970, 935, 970, 320)
+    find("Page 1 of 2")
+    shell("input", "swipe", 935, 970, 190, 970, 320)
+    find("Page 2 of 2")
+    print("PASS horizontal navigation both ways")
 
 
 def launcher_settings():
@@ -156,6 +161,22 @@ def launcher_settings():
         settings = ui()
     find("Accessibility", settings)
     return settings
+
+
+def check_diagnostics():
+    tap("Diagnostics", launcher_settings())
+    tap("Save log to Downloads")
+    find("Share log")
+    report = shell("cat '/sdcard/Download/TJ Launcher'/TJLauncher-diag-*.txt")
+    assert "listener=true" in report
+    events = report.split("[events]")[-1]
+    assert "Drawer cached=true" in events
+    delays = [int(m) for m in re.findall(r"delayMs=(\d+) screen=HomeActivity", events)]
+    print("PASS diagnostic export, listener=true",
+          "HomeActivity.saveState:", events.count("HomeActivity saveState"),
+          "HomeActivity delays above 150 ms:", delays)
+    if any(ms > 200 for ms in delays):
+        print("::warning::Main thread delay above 200 ms during emulator testing")
 
 
 def check_profile():
@@ -252,6 +273,7 @@ def check():
     back()
     back()
     check_returns()
+    check_diagnostics()
     assert "Process: " + HOME + "," not in shell("logcat -d -b crash")
 
 
