@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag (e.g. v1.0.5-ci-check)"
+        description: "Release tag (e.g. tj-pair-v1.0.0)"
         required: false
         default: ""
         type: string
@@ -43,93 +43,59 @@ jobs:
         with:
           cache-read-only: false
 
-      - name: Restore signing keys from secrets
-        env:
-          ISLAMIC_KEYSTORE_P12_BASE64: ${{ secrets.ISLAMIC_KEYSTORE_P12_BASE64 }}
-        run: |
-          set -euo pipefail
-          if [ -z "$ISLAMIC_KEYSTORE_P12_BASE64" ]; then
-            echo "ERROR: Missing signing secrets" >&2
-            exit 1
-          fi
-          umask 077
-          mkdir -p signing
-          printf '%s' "$ISLAMIC_KEYSTORE_P12_BASE64" | base64 -d > signing/Islamic-Launcher-Release-Key.p12
-          chmod 600 signing/*
-          chmod +x gradlew
-
-      - name: Test launcher and layout import
-        run: ./gradlew testDebugUnitTest --build-cache --no-daemon
-
-      - name: Build signed release APK
-        env:
-          ISLAMIC_KEYSTORE_PASS: ${{ secrets.ISLAMIC_KEYSTORE_PASS }}
-        run: |
-          set -euo pipefail
-          export ISLAMIC_LAUNCHER_KEYSTORE="$PWD/signing/Islamic-Launcher-Release-Key.p12"
-          export ISLAMIC_LAUNCHER_STORE_PASSWORD="$ISLAMIC_KEYSTORE_PASS"
-          export ISLAMIC_LAUNCHER_KEY_PASSWORD="$ISLAMIC_KEYSTORE_PASS"
-          ./gradlew assembleRelease --build-cache --no-daemon
-
-      - name: Verify signed APK
+      - name: Test both projects and build signed releases
         id: verify
         env:
-          TAG: ${{ inputs.release_tag }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          TJ_LAUNCHER_P12_BASE64: ${{ secrets.TJ_LAUNCHER_P12_BASE64 }}
+          TJ_LAUNCHER_PASSWORD: ${{ secrets.TJ_LAUNCHER_PASSWORD }}
+          MUSLIM_TJ_P12_BASE64: ${{ secrets.MUSLIM_TJ_P12_BASE64 }}
+          MUSLIM_TJ_PASSWORD: ${{ secrets.MUSLIM_TJ_PASSWORD }}
         run: |
           set -euo pipefail
-          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
-            echo "ERROR: Release APK not found" >&2
-            exit 1
-          fi
-          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
-          "$BUILD_TOOLS_DIR/apksigner" verify --print-certs "$APK_PATH"
-          "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | sed -n '1,10p'
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/signing"
+          export TJ_LAUNCHER_KEYSTORE="$RUNNER_TEMP/signing/TJ-Launcher.p12"
+          export MUSLIM_TJ_KEYSTORE="$RUNNER_TEMP/signing/Muslim-TJ.p12"
+          printf %s "$TJ_LAUNCHER_P12_BASE64" | base64 -d > "$TJ_LAUNCHER_KEYSTORE"
+          printf %s "$MUSLIM_TJ_P12_BASE64" | base64 -d > "$MUSLIM_TJ_KEYSTORE"
+          unset TJ_LAUNCHER_P12_BASE64 MUSLIM_TJ_P12_BASE64
+          version=$(awk -F'"' '/versionName =/ {print $2; exit}' TJ-Launcher/app/build.gradle.kts)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="${INPUT_TAG:-tj-pair-v$version}"
+          [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          build_project() {
+            local project=$1 package=$2 file="$RUNNER_TEMP/$1-$version.apk"
+            (cd "$project" && ./gradlew testDebugUnitTest assembleRelease --build-cache --no-daemon)
+            cp "$project/app/build/outputs/apk/release/app-release.apk" "$file"
+            "$bt/apksigner" verify --print-certs "$file" > "$RUNNER_TEMP/$project.cert"
+            "$bt/aapt2" dump badging "$file" > "$RUNNER_TEMP/$project.info"
+            grep -F "package: name='$package' versionCode='1' versionName='$version'" "$RUNNER_TEMP/$project.info"
+            grep -F "launchable-activity: name='$package." "$RUNNER_TEMP/$project.info"
+          }
+          build_project TJ-Launcher com.tjlauncher.app
+          build_project Muslim-TJ com.muslimtj.app
+          ! grep -Eq 'LOCATION|SCHEDULE_EXACT_ALARM|ACCESS_NOTIFICATION_POLICY|FOREGROUND_SERVICE_MEDIA_PLAYBACK' "$RUNNER_TEMP/TJ-Launcher.info" || exit 1
+          ! grep -q 'REQUEST_DELETE_PACKAGES' "$RUNNER_TEMP/Muslim-TJ.info" || exit 1
+          test "$(grep -h 'certificate SHA-256 digest:' "$RUNNER_TEMP/"*.cert | sort -u | wc -l)" -eq 2
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-          VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
-          TAG="${TAG:-v${VERSION_NAME}}"
-          [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
-          FILE="$RUNNER_TEMP/Islamic-Launcher-${VERSION_NAME}-release.apk"
-          cp "$APK_PATH" "$FILE"
-          echo "apk=$FILE" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare private source and signing backup
+      - name: Prepare private source, APKs and signing backup
         if: ${{ inputs.publish_private_release }}
         env:
           VERSION: ${{ steps.verify.outputs.version }}
-          ISLAMIC_KEYSTORE_PASS_FILE_BASE64: ${{ secrets.ISLAMIC_KEYSTORE_PASS_FILE_BASE64 }}
-          ISLAMIC_KEYSTORE_PASS: ${{ secrets.ISLAMIC_KEYSTORE_PASS }}
+          TJ_LAUNCHER_PASSWORD: ${{ secrets.TJ_LAUNCHER_PASSWORD }}
+          MUSLIM_TJ_PASSWORD: ${{ secrets.MUSLIM_TJ_PASSWORD }}
         run: |
           set -euo pipefail
           umask 077
-          [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]
           dir="$RUNNER_TEMP/private-backup"
           mkdir -m 700 "$dir"
-          archive="$dir/Islamic-Launcher-$VERSION-Full-Source-PRIVATE.zip"
-          # Only committed source at the build SHA plus explicitly listed signing files.
-          git archive --format=zip -o "$archive" "$GITHUB_SHA" -- . \
-            ':(exclude,glob)**/build/**' ':(exclude,glob)**/.gradle/**' \
-            ':(exclude,glob)**/.dart_tool/**' ':(exclude,glob)**/.cache/**'
-          python3 -I - "$archive" <<'PY'
-          import base64, os, sys, zipfile
-          from pathlib import Path
-          with zipfile.ZipFile(sys.argv[1], "a") as backup:
-              for path in map(Path, ['signing/Islamic-Launcher-Release-Key.p12']):
-                  if path.is_symlink() or not path.is_file() or not path.stat().st_size:
-                      raise SystemExit("Missing or invalid signing file")
-                  backup.write(path)
-              import json
-              password = os.environ["ISLAMIC_KEYSTORE_PASS"]
-              if not password:
-                  raise SystemExit("Missing signing password")
-              backup.writestr("signing-secrets.json", json.dumps({"ISLAMIC_KEYSTORE_PASS": password}))
-              data = base64.b64decode(os.environ["ISLAMIC_KEYSTORE_PASS_FILE_BASE64"])
-              if not data:
-                  raise SystemExit("Missing signing backup file")
-              backup.writestr("signing/keystore-password.txt", data)
-          PY
+          archive="$dir/TJ-Launcher-Muslim-TJ-$VERSION-Full-Source-PRIVATE.zip"
+          git archive --format=zip -o "$archive" "$GITHUB_SHA"
+          python3 -I .github/scripts/backup_pair.py "$archive"
 
       - name: Upload only to the private backup repository
         if: ${{ inputs.publish_private_release }}
@@ -142,8 +108,8 @@ jobs:
           : "${GH_TOKEN:?Missing backup token}"
           vault=UMEDJON12/umedjon-private-backups
           [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
-          ref="islamic-launcher-$TAG"
-          archive="$RUNNER_TEMP/private-backup/Islamic-Launcher-$VERSION-Full-Source-PRIVATE.zip"
+          ref="$TAG"
+          archive="$RUNNER_TEMP/private-backup/TJ-Launcher-Muslim-TJ-$VERSION-Full-Source-PRIVATE.zip"
           test -s "$archive"
           # Reject a renamed, replaced or non-private destination.
           [[ "$(gh api "repos/$vault" --jq '.id == 1504704130 and .private and .visibility == "private" and .full_name == "UMEDJON12/umedjon-private-backups"')" == true ]]
@@ -185,7 +151,8 @@ jobs:
         timeout-minutes: 8
         env:
           APP_NAME: "Исламский лаунчер"
-          VERIFIED_APK: ${{ steps.verify.outputs.apk }}
+          VERIFIED_APK: ${{ runner.temp }}/TJ-Launcher-${{ steps.verify.outputs.version }}.apk
+          SECOND_APK: ${{ runner.temp }}/Muslim-TJ-${{ steps.verify.outputs.version }}.apk
           SOURCE_DIR: ${{ runner.temp }}/private-backup
           TG_ARCHIVE_API_ID: ${{ secrets.TG_ARCHIVE_API_ID }}
           TG_ARCHIVE_API_HASH: ${{ secrets.TG_ARCHIVE_API_HASH }}
@@ -196,21 +163,21 @@ jobs:
 
       - name: Remove signing files and private backup
         if: always()
-        run: rm -rf -- "$RUNNER_TEMP/private-backup" signing
+        run: rm -rf -- "$RUNNER_TEMP/private-backup" "$RUNNER_TEMP/signing"
 
       - name: Create signed APK release draft
         if: ${{ inputs.publish_private_release }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.verify.outputs.tag }}
-          APK: ${{ steps.verify.outputs.apk }}
+          VERSION: ${{ steps.verify.outputs.version }}
         run: |
           set -euo pipefail
-          [[ -f "$APK" && "$APK" == "$RUNNER_TEMP/"*.apk ]]
-          if gh release view "$TAG" --json isDraft > "$RUNNER_TEMP/islamic-release.json" 2>/dev/null; then
-            [[ "$(jq -r .isDraft "$RUNNER_TEMP/islamic-release.json")" == true ]]
-            gh release upload "$TAG" "$APK" --clobber
+          files=("$RUNNER_TEMP/TJ-Launcher-$VERSION.apk" "$RUNNER_TEMP/Muslim-TJ-$VERSION.apk")
+          if gh release view "$TAG" --json isDraft > "$RUNNER_TEMP/draft.json" 2>/dev/null; then
+            [[ "$(jq -r .isDraft "$RUNNER_TEMP/draft.json")" == true ]]
+            gh release upload "$TAG" "${files[@]}" --clobber
           else
-            gh release create "$TAG" "$APK" --draft --target "$GITHUB_SHA" --title "$TAG" --notes "Signed release APK"
+            gh release create "$TAG" "${files[@]}" --draft --target "$GITHUB_SHA" --title "TJ Launcher и Muslim TJ $VERSION" --notes "Два независимых приложения. Для переноса настроек сначала экспортируйте профиль версии 1.0.11."
           fi
           gh release view "$TAG" --json url --jq .url | tee -a "$GITHUB_STEP_SUMMARY"

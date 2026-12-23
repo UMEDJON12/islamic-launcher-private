@@ -21,15 +21,16 @@ def release_files():
     archive, = Path(os.environ["SOURCE_DIR"]).glob(
         os.environ.get("SOURCE_PATTERN", "*-Full-Source-PRIVATE.zip")
     )
-    if apk.suffix != ".apk":
+    second = Path(os.environ["SECOND_APK"])
+    if apk.suffix != ".apk" or second.suffix != ".apk":
         raise ValueError("Expected an APK")
-    for path in (apk, archive):
+    for path in (apk, second, archive):
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             raise ValueError("Invalid release file")
     with ZipFile(archive) as source:
         if not source.filelist or any(item.flag_bits & 1 for item in source.filelist):
             raise ValueError("Expected a plain source ZIP")
-    return apk, archive
+    return apk, second, archive
 
 
 def version(apk):
@@ -77,9 +78,9 @@ async def main():
     app = os.environ["APP_NAME"]
     chat_id = int(os.environ["TG_ARCHIVE_CHAT_ID"])
     topic_id = int(os.environ["TG_ARCHIVE_TOPIC_ID"])
-    apk, archive = release_files()
-    label = f"{app} {version(apk)}"
-    source_caption = f"{label} — исходный код и ключи"
+    apk, second, archive = release_files()
+    label = f"TJ Launcher {version(apk)}"
+    source_caption = f"{label} и Muslim TJ — исходный код и ключи"
     run = (f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
            f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
     client = TelegramClient(
@@ -95,6 +96,8 @@ async def main():
         for path, mime, caption in (
             (apk, "application/vnd.android.package-archive",
              f'{html.escape(label)}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
+            (second, "application/vnd.android.package-archive",
+             f'Muslim TJ {html.escape(version(second))}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
             (archive, "application/zip", html.escape(source_caption)),
         ):
             filename = path.name.replace("-full-source.zip", "-Full-Source-PRIVATE.zip")

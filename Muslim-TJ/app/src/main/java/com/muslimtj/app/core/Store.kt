@@ -1,0 +1,265 @@
+package com.muslimtj.app.core
+
+import android.content.Context
+import android.content.res.Configuration
+import android.content.SharedPreferences
+import android.app.LocaleManager
+import android.os.Build
+import android.os.LocaleList
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStoreFile
+import androidx.room.*
+import com.muslimtj.app.prayer_engine.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.Locale
+
+@Entity(tableName = "sections")
+data class Section(@PrimaryKey val name: String, val json: String)
+
+@Dao
+interface Sections {
+    @Query("SELECT * FROM sections WHERE name = :name") fun read(name: String): Section?
+    @Query("SELECT * FROM sections") fun all(): List<Section>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) fun write(row: Section)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) fun writeAll(rows: List<Section>)
+    @Query("DELETE FROM sections WHERE name GLOB :pattern") fun deleteParts(pattern: String)
+}
+
+@androidx.room.Database(entities = [Section::class], version = 1, exportSchema = true)
+abstract class Database : RoomDatabase() { abstract fun sections(): Sections }
+
+// Keep individual SQLite rows small even for profiles containing many layouts.
+internal fun splitSection(row: Section): List<Section> {
+    if (row.json.length <= 200_000) return listOf(row)
+    val parts = mutableListOf<Section>()
+    var start = 0
+    while (start < row.json.length) {
+        var end = minOf(row.json.length, start + 200_000)
+        if (row.json[end - 1].isHighSurrogate() && end < row.json.length) end--
+        parts.add(Section("${row.name}#${parts.size}", row.json.substring(start, end)))
+        start = end
+    }
+    return parts + Section(row.name, "#${parts.size}")
+}
+
+internal fun joinSections(rows: List<Section>): Map<String, String> {
+    val byName = rows.associate { it.name to it.json }
+    return byName.filterKeys { '#' !in it }.mapValues { (name, value) ->
+        if (!value.startsWith("#")) value else buildString {
+            repeat(value.drop(1).toInt()) { append(byName.getValue("$name#$it")) }
+        }
+    }
+}
+
+object Store {
+    private lateinit var dataStore: DataStore<Preferences>
+    private lateinit var database: Database
+    lateinit var runtime: SharedPreferences
+        private set
+    private val key = stringPreferencesKey("settings")
+    @Volatile private var cached = JSONObject()
+
+    // In-memory consumers always read the initial values after process start.
+    @Volatile var settingsRevision = 0L
+        private set
+
+    fun initialize(app: Context) {
+        database = Room.databaseBuilder(app, Database::class.java, "muslim.db").build()
+        runtime = app.getSharedPreferences("runtime", Context.MODE_PRIVATE)
+        dataStore = PreferenceDataStoreFactory.create { app.preferencesDataStoreFile("muslim") }
+        // Read the legacy preference once. New snapshots share a transaction with the layout.
+        val initial = runBlocking(Dispatchers.IO) { joinSections(database.sections().all()) }
+        sections = initial
+        cached = runCatching {
+            JSONObject(initial[CONFIG] ?: runBlocking(Dispatchers.IO) { dataStore.data.first()[key] ?: "{}" })
+        }.getOrElse {
+            runtime.edit().putBoolean("storageError", true).apply()
+            JSONObject()
+        }
+    }
+
+    private const val CONFIG = "_settings"
+    @Volatile private var sections: Map<String, String> = emptyMap()
+    private val disk = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    // One ordered writer. Never expose live, mutable JSON objects to another thread.
+    private fun persist(rows: List<Section>, durable: Boolean = false) {
+        val task = Runnable {
+            val parts = rows.flatMap(::splitSection)
+            database.runInTransaction(Runnable {
+                val dao = database.sections()
+                rows.forEach { dao.deleteParts("${it.name}#*") }
+                dao.writeAll(parts)
+            })
+        }
+        if (durable) disk.submit(task).get()
+        else disk.execute {
+            try { task.run() } catch (e: Exception) {
+                com.muslimtj.app.diagnostics.Diagnostics.failure("Storage", e)
+                runtime.edit().putBoolean("storageError", true).apply()
+            }
+        }
+        sections = sections + rows.associate { it.name to it.json }
+        rows.firstOrNull { it.name == CONFIG }?.let {
+            cached = JSONObject(it.json)
+            settingsRevision++
+        }
+    }
+
+    fun settings() = JSONObject(cached.toString())
+    fun bool(name: String, fallback: Boolean = false) = cached.optBoolean(name, fallback)
+    fun int(name: String, fallback: Int) = cached.optInt(name, fallback)
+    fun text(name: String, fallback: String = "") = cached.optString(name, fallback)
+
+    @Synchronized fun change(vararg updates: Pair<String, Any?>) {
+        val settings = settings()
+        updates.forEach { (name, value) -> if (value == null) settings.remove(name) else settings.put(name, value) }
+        save(settings)
+    }
+
+    private fun save(settings: JSONObject) = persist(listOf(Section(CONFIG, settings.toString())))
+
+    private val profiles = setOf("locations", "reminders", "widgets")
+    fun array(section: String) = JSONArray(sections[section] ?: "[]")
+
+    fun write(section: String, content: JSONArray) = writeSections(section to content)
+
+    @Synchronized fun writeSections(vararg sections: Pair<String, JSONArray>) {
+        persist(sections.map { (name, entries) -> Section(name, entries.toString()) })
+    }
+
+    fun backup(): JSONObject {
+        val (snapshot, config) = synchronized(this) { sections to cached }
+        val sections = JSONObject()
+        profiles.forEach {
+            sections.put(it, JSONArray(snapshot[it] ?: "[]"))
+        }
+        return JSONObject().put("version", 2).put("settings", JSONObject(config.toString())).put("sections", sections)
+    }
+
+    fun validate(data: JSONObject) {
+        val version = data.getInt("version")
+        require(version in 1..2)
+        val config = data.getJSONObject("settings")
+        if (config.has("place")) decodePlace(config.getJSONObject("place"))
+        val sections = data.getJSONObject("sections")
+        require(version == 2 || profiles.any { sections.has(it) })
+        profiles.forEach { name ->
+            if (version == 1 && !sections.has(name)) return@forEach
+            val array = sections.getJSONArray(name)
+            require(array.length() <= 8192 && array.objects().size == array.length())
+            val ids = hashSetOf<String>()
+            array.objects().forEach { row ->
+                if (name != "widgets") require(row.optString("id").isNotBlank() && ids.add(row.getString("id")))
+                when (name) {
+                    "locations" -> decodePlace(row)
+                    "reminders" -> {
+                        require(row.getString("title").isNotBlank())
+                        Prayer.valueOf(row.getString("prayer"))
+                        require(row.getInt("days") in 1..127 && row.getInt("offset") in -240..240)
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized fun restore(data: JSONObject) {
+        validate(data)
+        val config = data.getJSONObject("settings")
+        val sections = data.getJSONObject("sections")
+        // Version 1 omitted never-written sections. Preserve existing data in that case.
+        val rows = profiles.filter { sections.has(it) }.map { name ->
+            val array = sections.getJSONArray(name)
+            require(array.length() <= 8192)
+            require((0 until array.length()).all { array.optJSONObject(it) != null })
+            if (name == "locations") array.objects().forEach(::decodePlace)
+            Section(name, array.toString())
+        }
+        persist(rows + Section(CONFIG, config.toString()), durable = true)
+    }
+
+    @Synchronized fun reset() {
+        persist((sections.keys - CONFIG).map { Section(it, "[]") } + Section(CONFIG, "{}"), durable = true)
+        val edit = runtime.edit()
+        runtime.all.keys.filter { it.startsWith("dhikr2_") || it.startsWith("count_") }.forEach { edit.remove(it) }
+        edit.apply()
+    }
+
+    fun place(): Place? {
+        val config = cached
+        return config.optJSONObject("place")?.let { runCatching { decodePlace(it) }.getOrNull() }
+    }
+
+    fun encodePlace(place: Place): JSONObject = JSONObject()
+        .put("label", place.label).put("lat", place.latitude).put("lon", place.longitude).put("zone", place.zone.id)
+    fun decodePlace(data: JSONObject) = Place(data.getString("label"), data.getDouble("lat"),
+        data.getDouble("lon"), ZoneId.of(data.getString("zone")))
+
+    fun options() = Options(
+        method = readEnum(text("method"), Method.KARACHI),
+        hanafi = bool("hanafi", true),
+        latitudeRule = readEnum(text("highLatitude"), LatitudeRule.ANGLE),
+        daylight = readEnum(text("daylight"), Daylight.AUTO),
+        ramadanExtra = bool("ramadanExtra", true),
+        fajrAngle = (cached.optDouble("fajrAngle", 18.0).takeIf { it.isFinite() } ?: 18.0).coerceIn(1.0, 30.0),
+        ishaAngle = (cached.optDouble("ishaAngle", 17.0).takeIf { it.isFinite() } ?: 17.0).coerceIn(1.0, 30.0),
+        offsets = Prayer.entries.associateWith { int("offset_$it", 0).coerceIn(-180, 180) },
+        hijriOffset = int("hijriOffset", 0).coerceIn(-2, 2),
+        friday = runCatching { LocalTime.parse(text("friday")) }.getOrNull(),
+        dhuhr = if (bool("fixedDhuhr")) runCatching { LocalTime.parse(text("dhuhrTime", "12:30")) }.getOrNull() else null
+    )
+
+    inline fun <reified E : Enum<E>> readEnum(value: String, fallback: E): E =
+        enumValues<E>().firstOrNull { it.name == value } ?: fallback
+}
+
+fun JSONArray.objects(): List<JSONObject> = (0 until length()).mapNotNull { optJSONObject(it) }
+fun Iterable<JSONObject>.jsonArray() = JSONArray(toList())
+fun Context.language(): Locale {
+    val configured = if (Build.VERSION.SDK_INT >= 33) getSystemService(LocaleManager::class.java).applicationLocales
+        .takeUnless { it.isEmpty }?.get(0)?.language.orEmpty() else Store.text("language")
+    if (configured in listOf("ru", "tg", "en")) return Locale.forLanguageTag(configured)
+    val system = android.content.res.Resources.getSystem().configuration.locales[0].language
+    return Locale.forLanguageTag(if (system in listOf("en", "ru", "tg")) system else "en")
+}
+
+fun Context.localized(): Context = createConfigurationContext(Configuration(resources.configuration).apply {
+    setLocales(LocaleList(language()))
+})
+
+fun Context.tr(en: String, ru: String, tg: String): String = when (language().language) {
+    "ru" -> ru
+    "tg" -> tg
+    else -> en
+}
+
+fun Context.prayerName(prayer: Prayer): String = when (prayer) {
+    Prayer.FAJR -> tr("Fajr", "Фаджр", "Бомдод")
+    Prayer.SUNRISE -> tr("Sunrise", "Восход", "Тулӯи офтоб")
+    Prayer.DUHA -> tr("Duha", "Духа", "Зуҳо")
+    Prayer.DHUHR -> tr("Dhuhr", "Зухр", "Пешин")
+    Prayer.ASR -> tr("Asr", "Аср", "Аср")
+    Prayer.MAGHRIB -> tr("Maghrib", "Магриб", "Шом")
+    Prayer.ISHA -> tr("Isha", "Иша", "Хуфтан")
+    Prayer.MIDNIGHT -> tr("Midnight", "Полночь", "Нисфи шаб")
+    Prayer.QIYAM -> tr("Qiyam", "Киям", "Қиём")
+}
+
+fun Context.time(value: java.time.ZonedDateTime): String =
+    java.time.format.DateTimeFormatter.ofPattern(if (Store.bool("twelveHour")) "h:mm a" else "HH:mm", language()).format(value)
+
+fun Context.duration(seconds: Long): String {
+    val minutes = (seconds.coerceAtLeast(0) + 59) / 60
+    val remainder = minutes % 60
+    return if (minutes < 60) tr("$minutes min", "$minutes мин", "$minutes дақ")
+    else tr("${minutes / 60} h $remainder min", "${minutes / 60} ч $remainder мин", "${minutes / 60} с $remainder дақ")
+}

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">TJ Launcher</string>
+    <string name="access_description">Амалҳои интихобшудаи лаунчерро иҷро мекунад. Экранҳои дигарро намехонад.</string>
+    <string name="circle_search">Давр кашида ҷустуҷӯ кардан</string>
+</resources>

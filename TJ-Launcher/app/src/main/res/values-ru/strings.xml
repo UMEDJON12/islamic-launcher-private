@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">TJ Launcher</string>
+    <string name="access_description">Выполняет выбранные жесты лаунчера. Служба не читает другие экраны.</string>
+    <string name="circle_search">Обвести и найти</string>
+</resources>

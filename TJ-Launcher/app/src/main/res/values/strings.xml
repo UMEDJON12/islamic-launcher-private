@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">TJ Launcher</string>
+    <string name="access_description">Performs launcher shortcuts you configure. It does not read other screens.</string>
+    <string name="circle_search">Circle to Search</string>
+</resources>
