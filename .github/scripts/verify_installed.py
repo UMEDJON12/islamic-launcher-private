@@ -17,8 +17,10 @@ def shell(*args):
     return adb("shell", *args)
 
 
-def ui():
-    shell("uiautomator", "dump", "/data/local/tmp/screen.xml")
+def ui(compressed=False):
+    # Plain dump explicitly includes views marked unimportant for accessibility.
+    flags = ["--compressed"] if compressed else []
+    shell("uiautomator", "dump", *flags, "/data/local/tmp/screen.xml")
     root = ET.fromstring(adb("exec-out", "cat", "/data/local/tmp/screen.xml"))
     nodes = {}
     for node in root.iter("node"):
@@ -63,9 +65,9 @@ def back():
 
 def check_drawer():
     tap("Open app drawer")
-    screen = ui()
+    screen = ui(compressed=True)
     find("App drawer options", screen)
-    assert "Open app drawer" not in screen
+    assert "Open app drawer" not in screen, screen
     home = back()
     find("Open app drawer", home)
     assert "App drawer options" not in home
@@ -79,9 +81,9 @@ def check_drawer():
     if "App drawer options" in home:  # Some IMEs consume the first Back.
         home = back()
     tap("Open app drawer", home)
-    screen = ui()
+    screen = ui(compressed=True)
     find("Muslim TJ", screen)
-    assert "Open app drawer" not in screen and "zzzzzzz" not in screen
+    assert "Open app drawer" not in screen and "zzzzzzz" not in screen, screen
     log = shell("logcat -d -s TJHomePerf:I")
     print(log)
     assert log.count("Drawer cached=true") >= 2
@@ -105,16 +107,16 @@ def check_returns():
     tap(label, widgets)
     options = ui()
     if "Save widget" not in options:
-        for name in ("Create", "Allow", "Add", "Bind", "OK"):
-            if name in options:
-                tap(name, options)
-                break
+        confirm = next((name for name in options if name.casefold() in
+                        {"create", "allow", "add", "bind", "ok", "add widget", "create widget"}), None)
+        assert confirm, options
+        tap(confirm, options)
         options = ui()
     tap("Save widget", options)
     home = ui()
     find("Next prayer", home)
     pid = shell("pidof", HOME)
-    shell("logcat", "-c")
+    shell("logcat", "-b", "main", "-c")
     for key in ("BACK", "HOME"):
         tap("Open app drawer", home)
         tap("Muslim TJ")
@@ -233,5 +235,6 @@ if __name__ == "__main__":
     try:
         check()
     except Exception:
+        print(shell("logcat -d -s TJHomePerf:I"))
         print(shell("logcat -d -b crash -t 20"))
         raise
