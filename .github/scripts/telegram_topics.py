@@ -33,8 +33,8 @@ async def main():
             if title in names:
                 print(f"Topic exists: {title}", flush=True)
                 continue
-            await client(functions.channels.CreateForumTopicRequest(
-                channel=group, title=title, random_id=random.randrange(1 << 62)))
+            await client(functions.messages.CreateForumTopicRequest(
+                peer=group, title=title, random_id=random.randrange(1 << 62)))
             print(f"Topic created: {title}", flush=True)
         if os.environ.get("DELETE_OLD") == "true":
             names = {topic.title for topic in await topics(client, group)}
