@@ -121,6 +121,9 @@ def check_returns():
         assert confirm, options
         tap(confirm, options)
         options = ui()
+        # Android briefly resumes the host between bind and configure.
+        if "Open app drawer" in options:
+            options = ui()
     tap("Save widget", options)
     home = ui()
     find("Next prayer", home)
