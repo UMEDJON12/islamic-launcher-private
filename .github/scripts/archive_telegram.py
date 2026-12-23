@@ -75,13 +75,13 @@ async def topics(client, group):
     return [topic for topic in result.topics if isinstance(topic, types.ForumTopic)]
 
 
-async def destination(client, chat_id, title):
-    """Return the forum and the open topic named exactly like the app."""
+async def destination(client, chat_id, title, topic_id):
+    """Return the forum when the open topic has exactly this id and title."""
     group = await forum(client, chat_id)
-    found = [topic for topic in await topics(client, group) if topic.title == title and topic.id > 1]
-    if len(found) != 1 or found[0].closed:
+    found = [topic for topic in await topics(client, group) if topic.id == topic_id and topic.title == title]
+    if topic_id <= 1 or len(found) != 1 or found[0].closed:
         raise RuntimeError("Unexpected archive topic")
-    return group, found[0].id
+    return group
 
 
 async def main():
@@ -102,8 +102,14 @@ async def main():
         if not await client.is_user_authorized():
             raise RuntimeError("Archive login expired")
         launcher_title, muslim_title = "TJ Launcher", "Muslim TJ"
-        await destination(client, chat_id, launcher_title)
-        await destination(client, chat_id, muslim_title)
+        topic_ids = {
+            launcher_title: int(os.environ["TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER"]),
+            muslim_title: int(os.environ["TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ"]),
+        }
+        if len(set(topic_ids.values())) != 2:
+            raise RuntimeError("Both apps need different archive topics")
+        for title, topic_id in topic_ids.items():
+            await destination(client, chat_id, title, topic_id)
         apk_type = "application/vnd.android.package-archive"
         sends = (
             (apk, apk_type, launcher_title, f'{html.escape(label)}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
@@ -118,7 +124,8 @@ async def main():
             if path not in uploads:
                 uploads[path] = await client.upload_file(str(path), file_name=filename)
             # Recheck access after the long upload, immediately before publishing.
-            group, topic_id = await destination(client, chat_id, title)
+            topic_id = topic_ids[title]
+            group = await destination(client, chat_id, title, topic_id)
             message = await client.send_file(
                 group, uploads[path], force_document=True, mime_type=mime,
                 attributes=[types.DocumentAttributeFilename(filename)],

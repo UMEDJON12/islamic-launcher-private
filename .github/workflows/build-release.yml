@@ -166,6 +166,8 @@ jobs:
           TG_ARCHIVE_API_HASH: ${{ secrets.TG_ARCHIVE_API_HASH }}
           TG_ARCHIVE_SESSION: ${{ secrets.TG_ARCHIVE_SESSION }}
           TG_ARCHIVE_CHAT_ID: ${{ secrets.TG_ARCHIVE_CHAT_ID }}
+          TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER: ${{ secrets.TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER }}
+          TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ: ${{ secrets.TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ }}
         run: '"$RUNNER_TEMP/tg-archive/bin/python" -I .github/scripts/archive_telegram.py'
 
       - name: Remove signing files and private backup

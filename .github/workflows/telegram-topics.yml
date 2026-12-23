@@ -1,13 +1,7 @@
-name: Telegram archive topics
+name: Verify Telegram archive topics
 
 on:
   workflow_dispatch:
-    inputs:
-      delete_old:
-        description: "Delete the retired Islamic Launcher topic (only after both new topics exist)"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -43,12 +37,12 @@ jobs:
           pyasn1==0.6.5 --hash=sha256:4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587
           DEPS
 
-      - name: Create new topics and optionally delete the retired one
+      - name: Verify both app topics (read-only)
         env:
-          DELETE_OLD: ${{ inputs.delete_old }}
           TG_ARCHIVE_API_ID: ${{ secrets.TG_ARCHIVE_API_ID }}
           TG_ARCHIVE_API_HASH: ${{ secrets.TG_ARCHIVE_API_HASH }}
           TG_ARCHIVE_SESSION: ${{ secrets.TG_ARCHIVE_SESSION }}
           TG_ARCHIVE_CHAT_ID: ${{ secrets.TG_ARCHIVE_CHAT_ID }}
-          TG_ARCHIVE_TOPIC_ID: ${{ secrets.TG_ARCHIVE_TOPIC_ID }}
+          TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER: ${{ secrets.TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER }}
+          TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ: ${{ secrets.TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ }}
         run: '"$RUNNER_TEMP/tg-archive/bin/python" -I .github/scripts/telegram_topics.py'
