@@ -30,8 +30,9 @@ jobs:
       - name: Verify the pair on a fresh emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 37
+          api-level: '37.0'
           target: google_apis
           arch: x86_64
           profile: pixel_6
+          enable-hw-keyboard: true
           script: python3 -u .github/scripts/verify_installed.py
