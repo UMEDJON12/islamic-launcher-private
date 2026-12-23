@@ -8,7 +8,7 @@ import kotlin.math.max
 /** The header key is also the primary sort key, so each letter occupies exactly one range. */
 internal class DrawerAlphabet(private val locale: Locale) {
     private val collator = Collator.getInstance(locale)
-    private val tajik = "АБВГҒДЕЁЖЗИӢЙКҚЛМНОПРСТУФХҲЧҶШЪЭЮЯ"
+    private val tajik = "АБВГҒДЕЁЖЗИӢЙКҚЛМНОПРСТУӮФХҲЧҶШЪЭЮЯ"
     private val russian = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
     private val order = when (locale.language) {
         "tg" -> tajik
@@ -106,5 +106,5 @@ internal fun opticalFit(alpha: IntArray, side: Int): IconFit? {
 internal val structuralSettings = setOf(
     "pages","homeColumns","homeRows","margin","homeLocked","doubleTapEmptyLock","effect",
     "wallpaper","wallpaperShade","homeSearch","screenSearchBar","clockScale","widgetActionsButton",
-    "fullWidgets","folderTitles","folderCorner","iconSize","dynamicIcons"
+    "fullWidgets","iconSize","dynamicIcons"
 )

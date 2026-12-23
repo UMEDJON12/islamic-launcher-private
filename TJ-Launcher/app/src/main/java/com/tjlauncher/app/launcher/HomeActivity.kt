@@ -142,6 +142,7 @@ class HomeActivity : BaseActivity() {
     private var refreshFrequent: (() -> Unit)? = null
     private var pagerAnimation: android.animation.ValueAnimator? = null
     private var drawerRefresh: (() -> Unit)? = null
+    private var jumpSection: ((String, Int) -> Unit)? = null
     private var importedTargets = emptyMap<String, JSONObject>()
     private var layoutCache = emptyList<JSONObject>()
         set(value) {
@@ -416,9 +417,11 @@ class HomeActivity : BaseActivity() {
             val labels = keys.any { it.startsWith("label") || it == "fontStyle" || it == "customFont" }
             val badges = keys.any { it.startsWith("badge") }
             val shape = keys.any { it == "iconShape" || it == "iconBack" || it == "styleLegacyIcons" }
-            if (labels || badges || shape) {
+            val folders = "folderCorner" in keys || "folderTitles" in keys
+            if (labels || badges || shape || folders) {
                 badgeTargets.entries.map { it.key to it.value }.forEach { (view,target) ->
-                    if (labels) (view as? TileColumn)?.refreshLabel?.invoke()
+                    if (labels || folders && target.folder) (view as? TileColumn)?.refreshLabel?.invoke()
+                    if (folders && target.folder) (view as? TileColumn)?.refreshFolder?.invoke()
                     if (shape) (view as? TileColumn)?.refreshShape?.invoke()
                     if (badges) {
                         target.text.get()?.let { styleBadge(it) }
@@ -746,24 +749,35 @@ class HomeActivity : BaseActivity() {
         readyPage = page
         readyStart = start
         val watch = object : ViewTreeObserver.OnPreDrawListener {
+            var pageMs: Long? = null
+            var dockMs: Long? = null
             override fun onPreDraw(): Boolean {
                 if (!inventoryLoaded || applications || swiping() || page != readyPage) return true
                 val visible = currentPageView() ?: return true
                 val dock = dockContainer
                 var failures = 0
+                var pagePending = false
+                var dockPending = false
                 var count = 0
                 for ((image,loaded) in readiness) {
                     if (!image.isAttachedToWindow) continue
                     var parent: View? = image
                     while (parent != null && parent !== visible && parent !== dock) parent = parent.parent as? View
                     if (parent == null) continue
-                    if (!loaded) return true
+                    if (!loaded) {
+                        if (parent === visible) pagePending = true else dockPending = true
+                        continue
+                    }
                     count++
                     if (image.drawable == null || failedIcons.containsKey(image)) failures++
                 }
+                val elapsed = SystemClock.elapsedRealtime() - readyStart
+                if (pagePending) pageMs = null else if (pageMs == null) pageMs = elapsed
+                if (dockPending) dockMs = null else if (dockMs == null) dockMs = elapsed
+                if (pagePending || dockPending) return true
                 mount.viewTreeObserver.removeOnPreDrawListener(this)
                 readyWatch = null
-                Diagnostics.event("Icons","VisibleReady page=$page dock=$dockPage views=$count fallback=$failures ms=${SystemClock.elapsedRealtime()-readyStart}")
+                Diagnostics.event("Icons","VisibleReady page=$page dock=$dockPage views=$count fallback=$failures pageMs=$pageMs dockMs=$dockMs ms=$elapsed")
                 return true
             }
         }
@@ -1419,6 +1433,7 @@ class HomeActivity : BaseActivity() {
         var identity = ""
         var refreshLabel: (() -> Unit)? = null
         var refreshShape: (() -> Unit)? = null
+        var refreshFolder: (() -> Unit)? = null
         override fun sendAccessibilityEventUnchecked(event: android.view.accessibility.AccessibilityEvent) {
             if (event.eventType == android.view.accessibility.AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) remember(this)
             super.sendAccessibilityEventUnchecked(event)
@@ -1437,7 +1452,7 @@ class HomeActivity : BaseActivity() {
                     val room = MeasureSpec.getSize(heightMeasureSpec)
                     val pad = ((room - side) / 12).coerceIn(0, dp(3))
                     setPadding(paddingLeft, pad, paddingRight, pad)
-                    val label = getChildAt(1) as? TextView
+                    val label = (getChildAt(1) as? TextView)?.takeIf { it.visibility != View.GONE }
                     if (label != null) {
                         val exact = MeasureSpec.makeMeasureSpec(space, MeasureSpec.EXACTLY)
                         val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
@@ -1645,6 +1660,7 @@ class HomeActivity : BaseActivity() {
                     "Лавҳа ${dockPage + 1} аз $dockPages")
                 else tr("Next dock page", "Следующая страница док-бара", "Саҳифаи навбатии лавҳа"), homeControlColor()) {
                     dockPage = (dockPage + 1) % dockPages
+                    measureIcons(SystemClock.elapsedRealtime())
                     rebuildDock()
                     warmIcons(apps)
                 }, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -1939,6 +1955,7 @@ class HomeActivity : BaseActivity() {
             }
         }
         drawerList = view
+        val alphabet = DrawerAlphabet(language())
         var anchors = emptyMap<String,Int>()
         var terms = ""
         fun jump(letter: String) {
@@ -1956,6 +1973,11 @@ class HomeActivity : BaseActivity() {
             val letters = anchors.keys.toList()
             if (letters.isNotEmpty()) choose(tr("Alphabet", "Алфавит", "Алифбо"), letters) { jump(letters[it]) }
         }, ::jump)
+        jumpSection = { key,step ->
+            val sections = anchors.keys.toList()
+            val at = sections.indexOf(alphabet.section(appName(key)))
+            if (at >= 0) sections.getOrNull(at + step)?.let(::jump)
+        }
         fun adjacent(step: Int) {
             val index = grid.findFirstVisibleItemPosition()
             val sections = anchors.entries.toList()
@@ -1981,7 +2003,6 @@ class HomeActivity : BaseActivity() {
                 }
             }
         })
-        val alphabet = DrawerAlphabet(language())
         val empty = listOf(DrawerRow("empty", tr("No matches","Ничего не найдено","Натиҷа ёфт нашуд")))
         var generation = 0
         var allRows = emptyList<DrawerRow>()
@@ -2478,7 +2499,11 @@ class HomeActivity : BaseActivity() {
             }
         }
         val direct = placementActions(key, item, member) + appActions(app, item, direct = true)
-        customActions(view, direct + (tr("All app actions", "Все действия приложения", "Ҳамаи амалҳои барнома") to { appMenu(key, item, member) }))
+        val letters = if (member == null && item == null && drawerSearch?.text.isNullOrBlank()) listOf(
+            tr("Previous letter","Предыдущая буква","Ҳарфи пешина") to { jumpSection?.invoke(key,-1); Unit },
+            tr("Next letter","Следующая буква","Ҳарфи навбатӣ") to { jumpSection?.invoke(key,1); Unit }
+        ) else emptyList()
+        customActions(view, direct + letters + (tr("All app actions", "Все действия приложения", "Ҳамаи амалҳои барнома") to { appMenu(key, item, member) }))
         if (!locked())
             installDragSource(view, DrawerDrag(key, item?.optString("id"), member))
         return view
@@ -3083,7 +3108,6 @@ class HomeActivity : BaseActivity() {
             icon.addView(coverImage, FrameLayout.LayoutParams(-1,-1))
         } else {
             val side = previewSide(entries.size,Store.int("iconSize",54))
-            val rounding = Store.int("folderCorner",36).coerceIn(0,36) / 36f
             val shape = android.graphics.drawable.GradientDrawable().apply {
                 setColor(0xff202632.toInt())
                 setStroke(dp(1), 0x77ffffff)
@@ -3091,15 +3115,17 @@ class HomeActivity : BaseActivity() {
             val grid = column().apply {
                 background = shape
                 clipToOutline = true
-                addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
-                    val diameter = minOf(r - l, b - t)
-                    shape.cornerRadius = diameter * rounding / 2f
-                    val inset = (diameter * (.06f + .085f * rounding)).toInt()
-                    v.setPadding(inset, inset, inset, inset)
-                    v.invalidateOutline()
-                }
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             }
+            fun roundGrid(diameter: Int) {
+                val rounding = Store.int("folderCorner",36).coerceIn(0,36) / 36f
+                shape.cornerRadius = diameter * rounding / 2f
+                val inset = (diameter * (.06f + .085f * rounding)).toInt()
+                grid.setPadding(inset,inset,inset,inset)
+                grid.invalidateOutline()
+            }
+            grid.addOnLayoutChangeListener { _,l,t,r,b,_,_,_,_ -> roundGrid(minOf(r-l,b-t)) }
+            refreshFolder = { roundGrid(minOf(grid.width,grid.height)) }
             repeat(side) { r ->
                 val line = row()
                 repeat(side) { c ->
@@ -3115,7 +3141,8 @@ class HomeActivity : BaseActivity() {
             icon.addView(grid, FrameLayout.LayoutParams(-1,-1))
         }
         addView(icon, LinearLayout.LayoutParams(size, size))
-        if (Store.bool("folderTitles",true)) addView(text(folder.optString("name"),Store.int("labelSize",13).coerceIn(10,22).toFloat()).apply {
+        addView(text(folder.optString("name"),Store.int("labelSize",13).coerceIn(10,22).toFloat()).apply {
+            visibility = if (Store.bool("folderTitles",true)) View.VISIBLE else View.GONE
             setPadding(0,dp(2),0,0)
             typeface = labelTypeface()
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -3129,6 +3156,7 @@ class HomeActivity : BaseActivity() {
         bindBadge(this, icon, label, entries, folder = true)
         refreshLabel = {
             (getChildAt(1) as? TextView)?.let { title ->
+                title.visibility = if (Store.bool("folderTitles",true)) View.VISIBLE else View.GONE
                 title.typeface = labelTypeface()
                 title.textSize = Store.int("labelSize",13).coerceIn(10,22).toFloat()
                 title.maxLines = Store.int("labelLines",1).coerceIn(1,2)
@@ -4108,6 +4136,7 @@ class HomeActivity : BaseActivity() {
         drawerLayer = null
         drawerList = null
         drawerRefresh = null
+        jumpSection = null
         refreshFrequent = null
         drawerSearch = null
         drawerStyle = null
@@ -4274,7 +4303,9 @@ class HomeActivity : BaseActivity() {
                             area.contains(gestureStartX.toInt(), gestureStartY.toInt())) {
                             cancelTouch(event)
                             dockPage = Math.floorMod(dockPage + if (x > 0) -1 else 1, totalDockPages)
+                            measureIcons(SystemClock.elapsedRealtime())
                             rebuildDock()
+                            warmIcons(apps)
                             return true
                         }
                     }

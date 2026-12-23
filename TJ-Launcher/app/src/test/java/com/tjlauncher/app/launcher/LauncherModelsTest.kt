@@ -24,7 +24,7 @@ class LauncherModelsTest {
     }
 
     @Test fun tajikAlphabetAndLocalizedSectionsStayContiguous() {
-        val letters = "ГҒДИӢЙКҚЛУӮФХҲЧҶШ".map { it.toString() }
+        val letters = "АБВГҒДЕЁЖЗИӢЙКҚЛМНОПРСТУӮФХҲЧҶШЪЭЮЯ".map { it.toString() }
         val mixed = letters.reversed() + letters.map { it.lowercase() } + listOf("2","😂")
         val sections = tg.sorted(mixed) { it }.map(tg::section)
         assertEquals((listOf("#") + letters).flatMap { listOf(it,it) }, sections)
@@ -55,7 +55,7 @@ class LauncherModelsTest {
 
     @Test fun cosmeticSettingsDoNotReplaceTheHomeGrid() {
         assertTrue(listOf("labelSize","labelColor","label_x","iconBack","iconShape","badgeSize","badgeColor",
-            "badgeNumber","badges","dockColor").none { it in structuralSettings })
+            "badgeNumber","badges","dockColor","folderTitles","folderCorner").none { it in structuralSettings })
         assertTrue(listOf("homeRows","homeColumns","pages","margin").all { it in structuralSettings })
     }
 }
