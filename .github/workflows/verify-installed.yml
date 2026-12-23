@@ -1,0 +1,36 @@
+name: Verify signed APKs on Android
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        type: string
+        default: tj-pair-v1.0.0
+        required: true
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fetch only the signed APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^tj-pair-v[0-9.]+$ ]]
+          gh release download "$TAG" -p '*.apk'
+          sha256sum *.apk
+          sudo chmod 666 /dev/kvm
+      - name: Verify the pair on a fresh emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 37
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: python3 -u .github/scripts/verify_installed.py
