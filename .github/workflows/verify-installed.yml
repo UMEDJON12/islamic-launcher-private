@@ -7,7 +7,8 @@ on:
         default: tj-pair-v1.0.0
         required: true
 permissions:
-  contents: read
+  # GitHub restricts draft assets to accounts with push access.
+  contents: write
 jobs:
   emulator:
     runs-on: ubuntu-latest
