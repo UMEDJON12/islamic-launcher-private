@@ -12,9 +12,16 @@ class UpdateSpec(
     val url: String,
     val sha256: String,
     val cert: String,
-    val notes: String,
+    private val translations: Map<String, String>,
+    private val fallback: String,
 ) {
     fun applicable(sdk: Int) = sdk >= minSdk
+
+    // One cached update may be displayed in different languages without a second download.
+    fun notesFor(language: String): String {
+        val key = language.substringBefore('-').substringBefore('_').lowercase()
+        return translations[key] ?: translations["en"] ?: translations["ru"] ?: translations["tg"] ?: fallback
+    }
 
     companion object {
         const val MAX_SIZE = 300L * 1024 * 1024
@@ -28,19 +35,8 @@ class UpdateSpec(
                 !uri.rawPath.contains("..") && uri.rawPath.endsWith(".apk")
         } catch (_: Exception) { false }
 
-        private fun notes(json: JSONObject, lang: String): String {
-            val byLanguage = json.optJSONObject("releaseNotesByLanguage")
-            if (byLanguage != null) {
-                for (key in listOf(lang, "en", "ru")) {
-                    val value = byLanguage.optString(key, "")
-                    if (value.isNotBlank() && value.length <= 8000) return value
-                }
-            }
-            return json.optString("changelog", json.optString("notes", ""))
-        }
-
         /** Returns null for a test-only manifest. Throws [IllegalArgumentException] for an unsafe one. */
-        fun parse(text: String, installedPackage: String, repo: String, lang: String): UpdateSpec? {
+        fun parse(text: String, installedPackage: String, repo: String): UpdateSpec? {
             val json = try { JSONObject(text) } catch (e: Exception) { throw IllegalArgumentException("Invalid update manifest") }
             require(json.optInt("schemaVersion") == 1) { "Unsupported update manifest" }
             require(json.optString("packageName") == installedPackage) { "Update belongs to another app" }
@@ -52,12 +48,20 @@ class UpdateSpec(
             val url = json.optString("apkUrl")
             val sha = json.optString("sha256").lowercase()
             val cert = json.optString("signingCertificateSha256").lowercase()
-            val body = notes(json, lang)
+            val localized = json.optJSONObject("releaseNotesByLanguage")
+            val translations = buildMap {
+                for (lang in listOf("en", "ru", "tg")) {
+                    val value = (localized?.opt(lang) as? String)?.trim().orEmpty()
+                    if (value.isNotEmpty() && value.length <= 8000) put(lang, value)
+                }
+            }
+            val fallback = (json.opt("changelog") as? String)?.takeIf { it.isNotBlank() }
+                ?: (json.opt("notes") as? String).orEmpty()
             require(code > 0 && minSdk >= 1 && size in 1 until MAX_SIZE) { "Invalid update size or version" }
-            require(name.isNotEmpty() && name.length <= 80 && body.length <= 8000) { "Invalid update text" }
+            require(name.isNotEmpty() && name.length <= 80 && fallback.length <= 8000) { "Invalid update text" }
             require(hex.matches(sha) && hex.matches(cert)) { "Invalid update checksum" }
             require(apkUrlAllowed(url, repo)) { "Update address is not allowed" }
-            return UpdateSpec(code, name, minSdk, size, url, sha, cert, body)
+            return UpdateSpec(code, name, minSdk, size, url, sha, cert, translations, fallback)
         }
     }
 }

@@ -19,6 +19,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.tjlauncher.app.core.language
 import com.tjlauncher.app.core.tr
 import java.io.File
 import java.io.IOException
@@ -110,7 +111,7 @@ object UpdateManager {
             if (connection.responseCode == 404) return null
             if (connection.responseCode != 200) throw IOException("HTTP ${connection.responseCode}")
             val bytes = connection.inputStream.use { readLimited(it, 65536) }
-            val spec = UpdateSpec.parse(String(bytes, Charsets.UTF_8), c.packageName, REPO, c.resources.configuration.locales[0].language)
+            val spec = UpdateSpec.parse(String(bytes, Charsets.UTF_8), c.packageName, REPO)
                 ?: return null
             if (spec.code <= installedCode(c) || !spec.applicable(Build.VERSION.SDK_INT)) return null
             if (spec.cert !in signers(installed(c))) throw IOException("Update signature does not match the installed app")
@@ -306,8 +307,10 @@ object UpdateManager {
     private fun notifyAvailable(c: Context, spec: UpdateSpec) {
         if (!autoCheck(c) || prefs(c).getLong(NOTIFIED, 0) == spec.code) return
         prefs(c).edit().putLong(NOTIFIED, spec.code).apply()
+        val notes = spec.notesFor(c.language().language)
+        val hint = c.tr("Open the app to download and install it.", "Откройте приложение, чтобы скачать и установить.", "Барои зеркашӣ ва насб барномаро кушоед.")
         post(c, c.tr("$APP_NAME ${spec.name} is available", "Доступна версия $APP_NAME ${spec.name}", "Версияи $APP_NAME ${spec.name} дастрас аст"),
-            c.tr("Open the app to download and install it.", "Откройте приложение, чтобы скачать и установить.", "Барои зеркашӣ ва насб барномаро кушоед."), opener(c))
+            if (notes.isBlank()) hint else "$notes\n\n$hint", opener(c))
     }
     private fun postReady(c: Context, spec: UpdateSpec) {
         post(c, c.tr("Update $APP_NAME ${spec.name} is ready", "Обновление $APP_NAME ${spec.name} скачано", "Навсозии $APP_NAME ${spec.name} зеркашӣ шуд"),

@@ -136,9 +136,10 @@ class UpdatesActivity : BaseActivity() {
                     val foundMsg = tr("New version ${spec.name} is available", "Найдена новая версия ${spec.name}", "Версияи нави ${spec.name} ёфт шуд")
                     body.heading(tr("New version", "Новая версия", "Версияи нав") + " ${spec.name}")
                     body.note(tr("Size", "Размер", "Андоза") + ": " + Formatter.formatShortFileSize(this, spec.size))
-                    if (spec.notes.isNotBlank()) {
+                    val notes = spec.notesFor(resources.configuration.locales[0].language)
+                    if (notes.isNotBlank()) {
                         body.heading(tr("What's new", "Что нового", "Чӣ нав шуд"))
-                        body.note(spec.notes)
+                        body.note(notes)
                     }
                     if (phase == UpdateManager.Phase.READY) {
                         val readyMsg = tr("Update is ready to install", "Обновление готово к установке", "Навсозӣ барои насб омода аст")

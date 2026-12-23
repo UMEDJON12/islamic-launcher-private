@@ -287,11 +287,18 @@ jobs:
           if [[ -n "$MUSLIM_TJ_VERSION" ]]; then
             files+=("$RUNNER_TEMP/Muslim-TJ-$MUSLIM_TJ_VERSION.apk")
           fi
+          notes="Для переноса настроек сначала экспортируйте профиль версии 1.0.11."
+          if [[ -n "$TJ_LAUNCHER_VERSION" && -z "$MUSLIM_TJ_VERSION" ]]; then
+            notes=$(python3 -I .github/scripts/render_release_notes.py "$RUNNER_TEMP/updates/TJ-Launcher/update.json")
+          fi
           if gh release view "$TAG" --json isDraft > "$RUNNER_TEMP/draft.json" 2>/dev/null; then
             [[ "$(jq -r .isDraft "$RUNNER_TEMP/draft.json")" == true ]]
+            if [[ -n "$TJ_LAUNCHER_VERSION" && -z "$MUSLIM_TJ_VERSION" ]]; then
+              gh release edit "$TAG" --notes "$notes"
+            fi
             gh release upload "$TAG" "${files[@]}" --clobber
           else
-            gh release create "$TAG" "${files[@]}" --draft --target "$GITHUB_SHA" --title "$TITLE" --notes "Для переноса настроек сначала экспортируйте профиль версии 1.0.11."
+            gh release create "$TAG" "${files[@]}" --draft --target "$GITHUB_SHA" --title "$TITLE" --notes "$notes"
           fi
           gh release view "$TAG" --json url --jq .url | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -306,17 +313,25 @@ jobs:
           publish() {
             local project=$1 repo=UMEDJON12/$2 title=$3 version=$4
             local apk="$RUNNER_TEMP/$project-$version.apk" manifest="$RUNNER_TEMP/updates/$project/update.json"
-            local tag notes id
+            local tag notes id existing
             tag=$(python3 -c 'import json,sys; print("v"+json.load(open(sys.argv[1]))["versionName"])' "$manifest")
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            notes=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["releaseNotesByLanguage"]["en"])' "$manifest")
+            if [[ "$project" == TJ-Launcher ]]; then
+              notes=$(python3 -I .github/scripts/render_release_notes.py "$manifest")
+            else
+              notes=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["changelog"])' "$manifest")
+            fi
             [[ "$(gh api "repos/$repo" --jq '.visibility')" == public ]]
             id=$(gh api --paginate "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id")
+            existing=$id
             if [[ -z "$id" ]]; then
               id=$(gh api --method POST "repos/$repo/releases" -f tag_name="$tag" -f name="$title $tag" -f body="$notes" -F draft=true --jq '.id')
             fi
             [[ "$id" =~ ^[0-9]+$ ]]
             [[ "$(gh api "repos/$repo/releases/$id" --jq '.draft')" == true ]]
+            if [[ -n "$existing" && "$project" == TJ-Launcher ]]; then
+              gh api -X PATCH "repos/$repo/releases/$id" -f body="$notes" --silent
+            fi
             gh release upload "$tag" "$apk" "$manifest" --repo "$repo" --clobber
             local url
             url=$(gh api "repos/$repo/releases/$id" --jq 'select(.draft == true) | .html_url')

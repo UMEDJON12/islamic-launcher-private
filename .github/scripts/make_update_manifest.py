@@ -37,7 +37,8 @@ manifest = {
     "apkUrl": f"https://github.com/UMEDJON12/{repo}/releases/download/{tag}/{apk_path.name}",
     "sha256": hashlib.sha256(data).hexdigest(),
     "signingCertificateSha256": cert,
-    "changelog": by_language["en"],
+    # Single-string fallback for older readers. TJ Launcher selects its own translation at display time.
+    "changelog": by_language["ru" if package == "com.tjlauncher.app" else "en"],
     "releaseNotesByLanguage": by_language,
 }
 out = Path(out_dir)

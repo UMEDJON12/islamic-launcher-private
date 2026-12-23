@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 
 class UpdateSpecTest {
@@ -14,20 +13,37 @@ class UpdateSpecTest {
         "apkUrl":"$url","sha256":"$sha","signingCertificateSha256":"$sha","changelog":"plain",
         "releaseNotesByLanguage":{"en":"English","ru":"Русский","tg":"Тоҷикӣ"}$extra}"""
 
-    @Test fun parsesLocalizedNotes() {
-        val spec = UpdateSpec.parse(manifest(), "com.tjlauncher.app", "tj-launcher-updates", "tg")!!
+    private fun parse(text: String) = UpdateSpec.parse(text, "com.tjlauncher.app", "tj-launcher-updates")
+
+    @Test fun cachedManifestFollowsTheCurrentInterfaceLanguage() {
+        val spec = parse(manifest())!!
         assertEquals(2L, spec.code)
-        assertEquals("Тоҷикӣ", spec.notes)
-        assertEquals("English", UpdateSpec.parse(manifest(), "com.tjlauncher.app", "tj-launcher-updates", "fr")!!.notes)
+        assertEquals("Тоҷикӣ", spec.notesFor("tg"))
+        assertEquals("Русский", spec.notesFor("ru"))
+        assertEquals("English", spec.notesFor("en"))
+        assertEquals("Русский", spec.notesFor("ru-RU"))
+        assertEquals("Тоҷикӣ", spec.notesFor("tg_TJ"))
+        assertEquals("English", spec.notesFor("fr"))
         assertTrue(spec.applicable(26)); assertFalse(spec.applicable(25))
     }
 
+    @Test fun oldManifestWithoutTranslationsCanStillShowChanges() {
+        val text = manifest().replace("releaseNotesByLanguage", "unused")
+        assertEquals("plain", parse(text)!!.notesFor("ru"))
+        assertEquals("plain", parse(text.replace("changelog","notes"))!!.notesFor("tg"))
+    }
+
+    @Test fun emptyAndInvalidTranslationsNeverDisplayNull() {
+        val text = manifest().replace("\"Тоҷикӣ\"", "null").replace("English", "  ")
+        assertEquals("Русский", parse(text)!!.notesFor("tg"))
+    }
+
     @Test fun ignoresTestOnlyManifest() {
-        assertNull(UpdateSpec.parse(manifest(",\"testOnly\":true"), "com.tjlauncher.app", "tj-launcher-updates", "en"))
+        assertNull(UpdateSpec.parse(manifest(",\"testOnly\":true"), "com.tjlauncher.app", "tj-launcher-updates"))
     }
 
     @Test fun rejectsAnotherPackageOrHost() {
-        fun rejected(text: String) = try { UpdateSpec.parse(text, "com.tjlauncher.app", "tj-launcher-updates", "en"); false } catch (_: IllegalArgumentException) { true }
+        fun rejected(text: String) = try { UpdateSpec.parse(text, "com.tjlauncher.app", "tj-launcher-updates"); false } catch (_: IllegalArgumentException) { true }
         assertTrue(rejected(manifest(pkg = "other.app")))
         assertTrue(rejected(manifest(url = "http://github.com/UMEDJON12/tj-launcher-updates/releases/download/v1/app.apk")))
         assertTrue(rejected(manifest(url = "https://evil.example/UMEDJON12/tj-launcher-updates/releases/download/v1/app.apk")))
