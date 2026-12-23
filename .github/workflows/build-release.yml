@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Application to build, verify and archive"
+        description: "Application to release (auto detects changed projects)"
         type: choice
         required: true
-        default: both
+        default: auto
         options:
+          - auto
           - both
           - tj-launcher
           - muslim-tj
@@ -45,6 +46,48 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Resolve release target
+        id: resolve
+        env:
+          REQUESTED_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          target="$REQUESTED_TARGET"
+          if [[ "$target" == auto ]]; then
+            target=both
+            if git rev-parse --verify --quiet HEAD^ >/dev/null; then
+              # Search ancestors only, so a tag at HEAD cannot hide this commit.
+              base=$(git describe --tags --abbrev=0 --exclude='*-ci-check' \
+                --match='tj-pair-v[0-9]*' --match='tj-launcher-v[0-9]*' \
+                --match='muslim-tj-v[0-9]*' --match='v[0-9]*' HEAD^ 2>/dev/null || echo HEAD^)
+              echo "Comparing $base to HEAD"
+              # Count both paths when a file moves between projects.
+              git diff --no-renames --name-only -z "$base" HEAD -- > "$RUNNER_TEMP/changed-paths"
+              launcher=false
+              muslim=false
+              while IFS= read -r -d '' path; do
+                case "$path" in
+                  TJ-Launcher/*|.github/scripts/verify_launcher_dex.py) launcher=true ;;
+                  Muslim-TJ/*) muslim=true ;;
+                  README.md|docs/*|.gitignore) continue ;;
+                  *) launcher=true; muslim=true; break ;;
+                esac
+              done < "$RUNNER_TEMP/changed-paths"
+              if [[ "$launcher" == true && "$muslim" == false ]]; then
+                target=tj-launcher
+              elif [[ "$muslim" == true && "$launcher" == false ]]; then
+                target=muslim-tj
+              fi
+            fi
+          fi
+          case "$target" in
+            both|tj-launcher|muslim-tj) ;;
+            *) echo "Invalid target" >&2; exit 1 ;;
+          esac
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          echo "Release target: $REQUESTED_TARGET → $target" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -60,12 +103,12 @@ jobs:
       - name: Test and verify selected signed releases
         id: verify
         env:
-          TARGET: ${{ inputs.target }}
+          TARGET: ${{ steps.resolve.outputs.target }}
           INPUT_TAG: ${{ inputs.release_tag }}
-          TJ_LAUNCHER_P12_BASE64: ${{ inputs.target != 'muslim-tj' && secrets.TJ_LAUNCHER_P12_BASE64 || '' }}
-          TJ_LAUNCHER_PASSWORD: ${{ inputs.target != 'muslim-tj' && secrets.TJ_LAUNCHER_PASSWORD || '' }}
-          MUSLIM_TJ_P12_BASE64: ${{ inputs.target != 'tj-launcher' && secrets.MUSLIM_TJ_P12_BASE64 || '' }}
-          MUSLIM_TJ_PASSWORD: ${{ inputs.target != 'tj-launcher' && secrets.MUSLIM_TJ_PASSWORD || '' }}
+          TJ_LAUNCHER_P12_BASE64: ${{ steps.resolve.outputs.target != 'muslim-tj' && secrets.TJ_LAUNCHER_P12_BASE64 || '' }}
+          TJ_LAUNCHER_PASSWORD: ${{ steps.resolve.outputs.target != 'muslim-tj' && secrets.TJ_LAUNCHER_PASSWORD || '' }}
+          MUSLIM_TJ_P12_BASE64: ${{ steps.resolve.outputs.target != 'tj-launcher' && secrets.MUSLIM_TJ_P12_BASE64 || '' }}
+          MUSLIM_TJ_PASSWORD: ${{ steps.resolve.outputs.target != 'tj-launcher' && secrets.MUSLIM_TJ_PASSWORD || '' }}
         run: |
           set -euo pipefail
           umask 077
@@ -78,10 +121,6 @@ jobs:
           }
           launcher_version=
           muslim_version=
-          case "$TARGET" in
-            both|tj-launcher|muslim-tj) ;;
-            *) echo "Invalid target" >&2; exit 1 ;;
-          esac
           if [[ "$TARGET" != muslim-tj ]]; then
             launcher_version=$(version_of TJ-Launcher)
             export TJ_LAUNCHER_KEYSTORE="$RUNNER_TEMP/signing/TJ-Launcher.p12"
@@ -142,8 +181,8 @@ jobs:
       - name: Prepare private source, APKs and signing backup
         if: ${{ inputs.publish_private_release }}
         env:
-          TJ_LAUNCHER_PASSWORD: ${{ inputs.target != 'muslim-tj' && secrets.TJ_LAUNCHER_PASSWORD || '' }}
-          MUSLIM_TJ_PASSWORD: ${{ inputs.target != 'tj-launcher' && secrets.MUSLIM_TJ_PASSWORD || '' }}
+          TJ_LAUNCHER_PASSWORD: ${{ steps.resolve.outputs.target != 'muslim-tj' && secrets.TJ_LAUNCHER_PASSWORD || '' }}
+          MUSLIM_TJ_PASSWORD: ${{ steps.resolve.outputs.target != 'tj-launcher' && secrets.MUSLIM_TJ_PASSWORD || '' }}
         run: |
           set -euo pipefail
           umask 077
@@ -225,8 +264,8 @@ jobs:
           TG_ARCHIVE_API_HASH: ${{ secrets.TG_ARCHIVE_API_HASH }}
           TG_ARCHIVE_SESSION: ${{ secrets.TG_ARCHIVE_SESSION }}
           TG_ARCHIVE_CHAT_ID: ${{ secrets.TG_ARCHIVE_CHAT_ID }}
-          TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER: ${{ inputs.target != 'muslim-tj' && secrets.TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER || '' }}
-          TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ: ${{ inputs.target != 'tj-launcher' && secrets.TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ || '' }}
+          TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER: ${{ steps.resolve.outputs.target != 'muslim-tj' && secrets.TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER || '' }}
+          TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ: ${{ steps.resolve.outputs.target != 'tj-launcher' && secrets.TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ || '' }}
         run: '"$RUNNER_TEMP/tg-archive/bin/python" -I .github/scripts/archive_telegram.py'
 
       - name: Remove signing files and private backup
