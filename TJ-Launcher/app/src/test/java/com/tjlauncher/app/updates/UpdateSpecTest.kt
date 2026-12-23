@@ -24,7 +24,15 @@ class UpdateSpecTest {
         assertEquals("Русский", spec.notesFor("ru-RU"))
         assertEquals("Тоҷикӣ", spec.notesFor("tg_TJ"))
         assertEquals("English", spec.notesFor("fr"))
-        assertTrue(spec.applicable(26)); assertFalse(spec.applicable(25))
+    }
+
+    @Test fun onlyNewerCompatibleReleasesCanBeOffered() {
+        val spec = parse(manifest())!!
+        assertTrue(spec.applicable(26, 1))
+        assertFalse(spec.applicable(25, 1))
+        assertFalse(spec.applicable(35, 2))
+        assertFalse(spec.applicable(35, 3))
+        assertNull(parse(manifest(",\"ready\":false")))
     }
 
     @Test fun oldManifestWithoutTranslationsCanStillShowChanges() {

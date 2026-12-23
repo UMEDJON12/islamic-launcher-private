@@ -13,5 +13,10 @@
     "tg": "Акнун матни «Чӣ нав шуд» ва огоҳии навсозӣ бо забони интихобкардаи шумо дар TJ Launcher нишон дода мешаванд. Агар забони барномаро иваз кунед, матни «Чӣ нав шуд» низ бе санҷиши дубораи навсозӣ ба ҳамон забон мегузарад.",
     "ru": "Теперь раздел «Что нового» и уведомление об обновлении показывают список изменений на языке TJ Launcher. Если вы переключите язык приложения, текст в разделе «Что нового» изменится без повторной проверки обновлений.",
     "en": "The What's new section and update notifications now show changes in your selected TJ Launcher language. Switch the app language to read the same release notes without checking for updates again."
+  },
+  "1.0.3": {
+    "tg": "Ҳангоми ворид шудан ба TJ Launcher, агар версияи нав дастрас бошад, равзанаи навсозӣ кушода мешавад. Шумо метавонед навсозиро фавран ё дар замина зеркашӣ кунед ё аз зеркашӣ даст кашед. Матни «Чӣ нав шуд» бо забони интихобкардаи шумо нишон дода мешавад.",
+    "ru": "При входе в TJ Launcher появится окно, если доступна новая версия. Можно скачать обновление сразу, продолжить загрузку в фоне или нажать «Отмена». Описание изменений отображается на выбранном языке приложения.",
+    "en": "TJ Launcher now shows an update prompt when you open it and a new version is available. You can download the update right away, continue in the background or tap Cancel. Release notes appear in your selected app language."
   }
 }

@@ -31,6 +31,7 @@ class UpdateDownloadService : Service() {
                     finish()
                 }
             } catch (_: RuntimeException) {
+                UpdateManager.backgroundFailed()
                 finish()
             }
         }
@@ -59,6 +60,7 @@ class UpdateDownloadService : Service() {
             handler.removeCallbacks(tick)
             handler.postDelayed(tick, 1000L)
         } catch (_: RuntimeException) {
+            UpdateManager.backgroundFailed()
             active = null
             stopSelf()
         }
@@ -66,6 +68,7 @@ class UpdateDownloadService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        UpdateManager.backgroundFailed()
         finish()
     }
 
@@ -107,7 +110,9 @@ class UpdateDownloadService : Service() {
                 c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
                 return false
             }
-            return manager(c).areNotificationsEnabled()
+            return manager(c).areNotificationsEnabled() &&
+                manager(c).getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE &&
+                manager(c).getNotificationChannel("app_updates")?.importance != NotificationManager.IMPORTANCE_NONE
         }
 
         private fun buildNotification(c: Context): Notification {
@@ -158,13 +163,9 @@ class UpdateDownloadService : Service() {
             return builder.build()
         }
 
-        fun start(c: Context) {
-            if (!canPost(c)) return
-            val intent = Intent(c, UpdateDownloadService::class.java)
-            try {
-                c.startForegroundService(intent)
-            } catch (_: RuntimeException) { }
-        }
+        fun start(c: Context): Boolean = try {
+            canPost(c) && c.startForegroundService(Intent(c,UpdateDownloadService::class.java)) != null
+        } catch (_: RuntimeException) { false }
 
         fun stop(c: Context) {
             val service = active

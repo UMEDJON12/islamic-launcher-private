@@ -15,7 +15,7 @@ class UpdateSpec(
     private val translations: Map<String, String>,
     private val fallback: String,
 ) {
-    fun applicable(sdk: Int) = sdk >= minSdk
+    fun applicable(sdk: Int, installedCode: Long) = sdk >= minSdk && code > installedCode
 
     // One cached update may be displayed in different languages without a second download.
     fun notesFor(language: String): String {
@@ -35,12 +35,12 @@ class UpdateSpec(
                 !uri.rawPath.contains("..") && uri.rawPath.endsWith(".apk")
         } catch (_: Exception) { false }
 
-        /** Returns null for a test-only manifest. Throws [IllegalArgumentException] for an unsafe one. */
+        /** Returns null for a test-only or unpublished manifest. Throws [IllegalArgumentException] for an unsafe one. */
         fun parse(text: String, installedPackage: String, repo: String): UpdateSpec? {
             val json = try { JSONObject(text) } catch (e: Exception) { throw IllegalArgumentException("Invalid update manifest") }
             require(json.optInt("schemaVersion") == 1) { "Unsupported update manifest" }
             require(json.optString("packageName") == installedPackage) { "Update belongs to another app" }
-            if (json.optBoolean("testOnly", false)) return null
+            if (json.optBoolean("testOnly", false) || !json.optBoolean("ready", true)) return null
             val code = json.optLong("versionCode")
             val name = json.optString("versionName")
             val minSdk = json.optInt("minSdk")

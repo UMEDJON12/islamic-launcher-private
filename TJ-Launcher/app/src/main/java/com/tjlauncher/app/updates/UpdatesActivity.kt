@@ -20,7 +20,7 @@ class UpdatesActivity : BaseActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         render()
-        if (UpdateManager.phase == UpdateManager.Phase.IDLE && UpdateManager.available == null && !UpdateManager.upToDate) {
+        if (UpdateManager.phase == UpdateManager.Phase.IDLE && UpdateManager.currentOffer() == null) {
             UpdateManager.check(this)
         }
     }
@@ -107,6 +107,7 @@ class UpdatesActivity : BaseActivity() {
                 body.addView(bar)
                 downloadStatusText = statusView
                 downloadProgressBar = bar
+                body.button(UpdatePrompts.backgroundLabel(this)) { UpdatePrompts.background(this) }
                 body.button(tr("Cancel download", "Отменить скачивание", "Бекор кардани зеркашӣ")) { UpdateManager.cancel() }
                 announceOnce("phase:downloading", startMsg)
             }
@@ -153,17 +154,24 @@ class UpdatesActivity : BaseActivity() {
                         }
                         if (errorText == null) announceOnce("phase:ready:${spec.code}", readyMsg)
                     } else {
-                        body.button(tr("Download and install", "Скачать и установить", "Зеркашӣ ва насб")) { UpdateManager.download(this) }
+                        body.button(tr("Download", "Скачать", "Зеркашӣ")) { UpdateManager.download(this) }
+                        body.button(UpdatePrompts.backgroundLabel(this)) {
+                            UpdateManager.download(this)
+                            UpdatePrompts.background(this)
+                        }
                         if (errorText == null) announceOnce("phase:found:${spec.code}", foundMsg)
                     }
                 }
             }
         }
 
-        body.toggle(tr("Notify about new versions", "Уведомлять о новых версиях", "Огоҳӣ дар бораи версияҳои нав"), UpdateManager.autoCheck(this)) { on ->
+        body.toggle(tr("Check for updates automatically", "Автоматически проверять обновления", "Санҷиши худкори навсозиҳо"), UpdateManager.autoCheck(this)) { on ->
             UpdateManager.setAutoCheck(this, on)
             if (on && Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 740)
         }
+        body.note(tr("Check on entry and every minute while the launcher is open. Download starts only when you choose it.",
+            "Проверять при входе и раз в минуту, пока лаунчер открыт. Загрузка начинается только по вашему выбору.",
+            "Ҳангоми воридшавӣ ва ҳар дақиқа то баста шудани лаунчер санҷида мешавад. Зеркашӣ танҳо бо интихоби шумо оғоз мешавад."))
         body.note(tr("Updates are downloaded only from the official public repository of this app and verified by checksum and signature before installation.",
             "Обновления скачиваются только из официального публичного репозитория приложения и проверяются по контрольной сумме и подписи перед установкой.",
             "Навсозиҳо танҳо аз анбори расмии оммавии барнома зеркашӣ ва пеш аз насб бо суммаи назоратӣ ва имзо санҷида мешаванд."))

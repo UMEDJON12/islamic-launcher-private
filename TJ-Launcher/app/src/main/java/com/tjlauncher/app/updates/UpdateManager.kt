@@ -36,16 +36,25 @@ object UpdateManager {
     private const val PREFS = "app_updates"
     private const val AUTO = "auto_check"
     private const val NOTIFIED = "notified_code"
-    private const val LAST_CHECK = "last_auto_check"
+    private const val CACHE_JSON = "verified_manifest"
+    private const val CACHE_TIME = "verified_manifest_time"
     private const val CHANNEL = "app_updates"
     private const val NOTIFICATION = 740101
     private const val JOB = 740102
     private const val POLL_MS = 6L * 60 * 60 * 1000
-    private const val QUIET_CHECK_MS = 24L * 60 * 60 * 1000
 
     enum class Phase { IDLE, CHECKING, DOWNLOADING, VERIFYING, READY, INSTALLING }
 
     private val io = Executors.newSingleThreadExecutor()
+    private val checks = Executors.newSingleThreadExecutor()
+    private var checking = false
+    private var manualCheck = false
+    private var transferSerial = 0L
+    private var availableAt = 0L
+    private val completions = mutableListOf<() -> Unit>()
+    @Volatile private var transfer: HttpURLConnection? = null
+    @Volatile var background = false
+        private set
     private val main = Handler(Looper.getMainLooper())
     @Volatile var phase = Phase.IDLE; private set
     @Volatile var available: UpdateSpec? = null; private set
@@ -57,13 +66,19 @@ object UpdateManager {
     @Volatile var listener: (() -> Unit)? = null
     @Volatile var progressListener: (() -> Unit)? = null
 
-    private fun changed() { main.post { listener?.invoke() } }
-    private fun progressChanged() { main.post { progressListener?.invoke() } }
+    private fun changed() { main.post { listener?.invoke(); UpdatePrompts.refresh() } }
+    private fun progressChanged() { main.post { progressListener?.invoke(); UpdatePrompts.progress() } }
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     fun autoCheck(c: Context) = prefs(c).getBoolean(AUTO, true)
     fun setAutoCheck(c: Context, value: Boolean) {
         prefs(c).edit().putBoolean(AUTO, value).apply()
-        if (value) schedule(c) else c.getSystemService(JobScheduler::class.java).cancel(JOB)
+        if (value) {
+            schedule(c)
+            refresh(c)
+        } else {
+            c.getSystemService(JobScheduler::class.java).cancel(JOB)
+            c.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
+        }
     }
 
     fun percent(): Int {
@@ -100,82 +115,155 @@ object UpdateManager {
 
     private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-    /** Blocking. Returns a newer, applicable release or null. */
-    private fun fetch(c: Context): UpdateSpec? {
+    private fun validated(c: Context, text: String): UpdateSpec? {
+        val spec = UpdateSpec.parse(text,c.packageName,REPO) ?: return null
+        val own = installed(c)
+        if (!spec.applicable(Build.VERSION.SDK_INT,codeOf(own))) return null
+        if (spec.cert !in signers(own)) throw IOException("Update signature does not match the installed app")
+        return spec
+    }
+
+    private fun fetch(c: Context): Pair<UpdateSpec?,String> {
         val connection = URL(MANIFEST).openConnection() as HttpURLConnection
+        connection.useCaches = false
         connection.connectTimeout = 15000
         connection.readTimeout = 20000
         connection.setRequestProperty("Accept", "application/json")
         connection.setRequestProperty("Cache-Control", "no-cache")
         try {
-            if (connection.responseCode == 404) return null
+            if (connection.responseCode == 404) return null to ""
             if (connection.responseCode != 200) throw IOException("HTTP ${connection.responseCode}")
-            val bytes = connection.inputStream.use { readLimited(it, 65536) }
-            val spec = UpdateSpec.parse(String(bytes, Charsets.UTF_8), c.packageName, REPO)
-                ?: return null
-            if (spec.code <= installedCode(c) || !spec.applicable(Build.VERSION.SDK_INT)) return null
-            if (spec.cert !in signers(installed(c))) throw IOException("Update signature does not match the installed app")
-            return spec
+            val text = connection.inputStream.use { String(readLimited(it,65536),Charsets.UTF_8) }
+            return validated(c,text) to text
         } finally { connection.disconnect() }
     }
 
-    fun check(c: Context) {
-        if (phase == Phase.CHECKING || phase == Phase.DOWNLOADING || phase == Phase.VERIFYING || phase == Phase.INSTALLING) return
-        val app = c.applicationContext
-        phase = Phase.CHECKING; error = null; upToDate = false; changed()
-        io.execute {
-            try {
-                val spec = fetch(app)
-                prefs(app).edit().putLong(LAST_CHECK, System.currentTimeMillis()).apply()
-                if (spec?.code != available?.code) { ready?.delete(); ready = null }
-                available = spec
-                upToDate = spec == null
-                phase = if (ready != null) Phase.READY else Phase.IDLE
-                if (spec != null) notifyAvailable(app, spec)
-            } catch (e: Exception) {
-                error = e.message ?: e.javaClass.simpleName
-                phase = Phase.IDLE
-            }
+    fun check(c: Context) = refresh(c,manual = true)
+
+    fun currentOffer(): UpdateSpec? = available?.takeIf {
+        phase == Phase.READY || UpdateVisit.fresh(System.currentTimeMillis(),availableAt)
+    }
+
+    /** Share a single metadata request between startup, the manual screen and JobScheduler.
+     * Cache and network callbacks must never replace a transfer the user already started. */
+    internal fun refresh(c: Context, manual: Boolean = false, done: (() -> Unit)? = null) {
+        if ((!manual && !autoCheck(c)) || phase !in listOf(Phase.IDLE,Phase.CHECKING,Phase.READY)) {
+            done?.invoke()
+            return
+        }
+        if (done != null) completions.add(done)
+        if (manual) {
+            manualCheck = true
+            error = null
+            upToDate = false
+            if (currentOffer() == null) phase = Phase.CHECKING
             changed()
         }
-    }
-
-    /** Quietly checks once per day when the main screen opens, without dialogs or startup delay. */
-    fun checkQuietly(c: Context) {
+        if (checking) return
+        checking = true
         val app = c.applicationContext
-        if (!autoCheck(app) || phase != Phase.IDLE) return
-        val now = System.currentTimeMillis()
-        if (now - prefs(app).getLong(LAST_CHECK, 0L) < QUIET_CHECK_MS) return
-        prefs(app).edit().putLong(LAST_CHECK, now).apply()
-        io.execute {
-            try {
-                val spec = fetch(app)
-                if (spec != null) {
-                    if (spec.code != available?.code) { ready?.delete(); ready = null }
-                    available = spec
-                    upToDate = false
-                    notifyAvailable(app, spec)
+        val serial = transferSerial
+        val restore = currentOffer() == null
+        checks.execute {
+            val storage = prefs(app)
+            val time = storage.getLong(CACHE_TIME,0L)
+            if (restore && UpdateVisit.fresh(System.currentTimeMillis(),time)) {
+                val cached = runCatching { validated(app,storage.getString(CACHE_JSON,null).orEmpty()) }.getOrNull()
+                if (cached != null) {
+                    val saved = File(app.cacheDir,"updates/${cached.code}.apk")
+                    val verified = saved.isFile && saved.length() == cached.size && runCatching {
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        saved.inputStream().use { stream ->
+                            val buffer = ByteArray(65536)
+                            while (true) {
+                                val n = stream.read(buffer)
+                                if (n < 0) break
+                                digest.update(buffer,0,n)
+                            }
+                        }
+                        require(digest.digest().joinToString("") { "%02x".format(it) } == cached.sha256)
+                        verifyApk(app,saved,cached)
+                    }.isSuccess
+                    main.post {
+                        if (serial == transferSerial && (manualCheck || autoCheck(app))) {
+                            available = cached
+                            availableAt = time
+                            upToDate = false
+                            ready = saved.takeIf { verified }
+                            phase = if (verified) Phase.READY else Phase.IDLE
+                            changed()
+                        }
+                    }
+                }
+            }
+            val result = runCatching { fetch(app) }
+            main.post {
+                val requested = manualCheck
+                manualCheck = false
+                checking = false
+                if (serial == transferSerial && (requested || autoCheck(app)) &&
+                    phase in listOf(Phase.IDLE,Phase.CHECKING,Phase.READY)) {
+                    result.onSuccess { (spec,text) ->
+                        availableAt = System.currentTimeMillis()
+                        storage.edit().putString(CACHE_JSON,if (spec == null) null else text)
+                            .putLong(CACHE_TIME,availableAt).apply()
+                        if (spec?.code != available?.code || spec?.sha256 != available?.sha256 || ready?.isFile == false) {
+                            ready?.delete()
+                            ready = null
+                        }
+                        available = spec
+                        upToDate = spec == null
+                        error = null
+                        if (spec != null && ready == null && !requested && listener == null && !UpdatePrompts.hasHost()) notifyAvailable(app,spec)
+                    }.onFailure { e ->
+                        if (currentOffer() == null) available = null
+                        if (requested) error = e.message ?: e.javaClass.simpleName
+                    }
+                    phase = if (ready != null) Phase.READY else Phase.IDLE
                     changed()
                 }
-            } catch (_: Exception) { }
+                val callbacks = completions.toList()
+                completions.clear()
+                callbacks.forEach { it() }
+            }
         }
     }
 
-    fun cancel() { cancelled = true }
+    fun cancel() {
+        if (phase != Phase.DOWNLOADING) return
+        cancelled = true
+        transfer?.let { connection -> Thread { runCatching { connection.disconnect() } }.start() }
+    }
+
+    internal fun sendToBackground(c: Context): Boolean {
+        if (phase != Phase.DOWNLOADING && phase != Phase.VERIFYING) return false
+        if (!background) background = UpdateDownloadService.start(c)
+        changed()
+        return background
+    }
+
+    internal fun backgroundFailed() {
+        if (!background) return
+        background = false
+        changed()
+    }
 
     fun download(c: Context) {
         val spec = available ?: return
-        if (phase == Phase.DOWNLOADING || phase == Phase.VERIFYING || phase == Phase.INSTALLING) return
+        if (phase != Phase.IDLE) return
+        transferSerial++
+        background = false
         val app = c.applicationContext
         cancelled = false; error = null; received = 0; phase = Phase.DOWNLOADING; changed()
-        UpdateDownloadService.start(app)
         io.execute {
             val dir = File(app.cacheDir, "updates").apply { mkdirs() }
             dir.listFiles()?.forEach { it.delete() }
             val part = File(dir, "${spec.code}.part")
             val target = File(dir, "${spec.code}.apk")
             try {
+                if (cancelled) throw IOException("cancelled")
                 val connection = URL(spec.url).openConnection() as HttpURLConnection
+                transfer = connection
                 connection.connectTimeout = 15000
                 connection.readTimeout = 30000
                 try {
@@ -199,21 +287,27 @@ object UpdateManager {
                         }
                     }
                     progressChanged()
+                    if (cancelled) throw IOException("cancelled")
                     phase = Phase.VERIFYING; changed()
                     if (received != spec.size) throw IOException("The file size does not match")
                     if (digest.digest().joinToString("") { "%02x".format(it) } != spec.sha256) throw IOException("Checksum mismatch")
-                } finally { connection.disconnect() }
+                } finally { transfer = null; connection.disconnect() }
                 verifyApk(app, part, spec)
                 if (!part.renameTo(target)) throw IOException("Cannot store the update")
                 ready = target
                 phase = Phase.READY
-                postReady(app, spec)
+                if (background || (!UpdatePrompts.hasHost() && listener == null)) postReady(app, spec)
             } catch (e: Exception) {
                 part.delete()
+                if (!cancelled && background) {
+                    post(app, app.tr("Download failed","Не удалось скачать обновление","Зеркашии навсозӣ ноком шуд"),
+                        app.tr("Tap to try again.","Нажмите, чтобы повторить попытку.","Барои кӯшиши дубора зер кунед."), opener(app))
+                }
                 error = if (cancelled) null else (e.message ?: e.javaClass.simpleName)
                 phase = Phase.IDLE
             } finally {
                 UpdateDownloadService.stop(app)
+                background = false
             }
             changed()
         }
@@ -236,6 +330,7 @@ object UpdateManager {
         val file = ready ?: return
         if (phase != Phase.READY || !file.isFile) return
         val app = c.applicationContext
+        transferSerial++
         phase = Phase.INSTALLING; error = null; changed()
         io.execute {
             try {
@@ -328,16 +423,8 @@ object UpdateManager {
 
     class UpdateJob : JobService() {
         override fun onStartJob(params: JobParameters): Boolean {
-            val app = applicationContext
-            io.execute {
-                try {
-                    if (autoCheck(app)) {
-                        val spec = fetch(app)
-                        if (spec != null) { available = spec; notifyAvailable(app, spec) }
-                    }
-                } catch (_: Exception) {}
-                jobFinished(params, false)
-            }
+            if (!autoCheck(this) || phase != Phase.IDLE) return false
+            refresh(this) { jobFinished(params,false) }
             return true
         }
         override fun onStopJob(params: JobParameters) = false

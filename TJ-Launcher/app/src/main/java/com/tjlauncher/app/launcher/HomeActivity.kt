@@ -109,6 +109,9 @@ class HomeActivity : BaseActivity() {
     private var badgesDue = false
     private var reloadDue = false
     private var pendingInventory: (() -> Unit)? = null
+    internal fun canShowUpdate() = !swiping() && activeDrawerDrag == null && choosing == null &&
+        folderDialog == null && pickerDialog == null && !holdingTile && !drawerDragging
+
     private fun swiping() = homePager?.let { it.scrollState != ViewPager2.SCROLL_STATE_IDLE } == true
     private fun flushIdle() {
         if (isDestroyed || swiping()) return
@@ -128,6 +131,7 @@ class HomeActivity : BaseActivity() {
             if (view.isAttachedToWindow) applyWidgetSize(view,size.first,size.second)
         }
         deferredSizes.clear()
+        com.tjlauncher.app.updates.UpdatePrompts.refresh()
     }
 
     private var homePager: ViewPager2? = null
@@ -337,7 +341,6 @@ class HomeActivity : BaseActivity() {
         render()
         measureIcons(readyStart)
         if (saved == null) com.tjlauncher.app.settings_backup.OnboardingActivity.begin(this)
-        if (saved == null) com.tjlauncher.app.updates.UpdateManager.checkQuietly(this)
     }
 
     override fun onStart() {

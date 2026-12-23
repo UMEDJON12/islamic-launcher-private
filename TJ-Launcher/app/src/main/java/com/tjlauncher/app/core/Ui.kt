@@ -309,6 +309,8 @@ open class BaseActivity : FragmentActivity() {
     @Deprecated("Runtime permission callback")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        com.tjlauncher.app.updates.UpdatePrompts.permissionResult(this,requestCode,
+            grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
         if (requestCode != EXPORT_STORAGE_REQUEST) return
         val copy = pendingDownload
         pendingDownload = null
