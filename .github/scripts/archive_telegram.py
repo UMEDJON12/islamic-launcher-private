@@ -27,17 +27,31 @@ def _check_zip(archive: Path, own_project: str, other_project: str):
 
 
 def release_files():
-    launcher_apk = Path(os.environ["VERIFIED_APK"])
-    muslim_apk = Path(os.environ["SECOND_APK"])
     source_dir = Path(os.environ["SOURCE_DIR"])
-    launcher_zip, = source_dir.glob("TJ-Launcher-*-Full-Source-PRIVATE.zip")
-    muslim_zip, = source_dir.glob("Muslim-TJ-*-Full-Source-PRIVATE.zip")
-    for apk in (launcher_apk, muslim_apk):
-        if apk.suffix != ".apk" or apk.is_symlink() or not apk.is_file() or not apk.stat().st_size:
+    releases = []
+    for project, other, title, expected_id in (
+        ("TJ-Launcher", "Muslim-TJ", "TJ Launcher", 10),
+        ("Muslim-TJ", "TJ-Launcher", "Muslim TJ", 23),
+    ):
+        prefix = project.upper().replace("-", "_")
+        selected_version = os.environ[f"{prefix}_VERSION"]
+        if not selected_version:
+            continue
+        topic_id = int(os.environ[f"TG_ARCHIVE_TOPIC_ID_{prefix}"])
+        if topic_id != expected_id:
+            raise RuntimeError("Unexpected archive topic ID")
+        stem = f"{project}-{selected_version}"
+        apk = Path(os.environ["RUNNER_TEMP"]) / f"{stem}.apk"
+        archive = source_dir / f"{stem}-Full-Source-PRIVATE.zip"
+        if apk.is_symlink() or not apk.is_file() or not apk.stat().st_size:
             raise ValueError("Invalid APK file")
-    _check_zip(launcher_zip, "TJ-Launcher", "Muslim-TJ")
-    _check_zip(muslim_zip, "Muslim-TJ", "TJ-Launcher")
-    return launcher_apk, muslim_apk, launcher_zip, muslim_zip
+        if version(apk) != selected_version:
+            raise ValueError("Unexpected APK version")
+        _check_zip(archive, project, other)
+        releases.append((title, topic_id, selected_version, apk, archive))
+    if not releases:
+        raise ValueError("No applications selected")
+    return releases
 
 
 def version(apk):
@@ -94,11 +108,7 @@ async def destination(client, chat_id, title, topic_id):
 async def main():
     logging.disable(logging.CRITICAL)
     chat_id = int(os.environ["TG_ARCHIVE_CHAT_ID"])
-    launcher_apk, muslim_apk, launcher_zip, muslim_zip = release_files()
-    launcher_ver = version(launcher_apk)
-    muslim_ver = version(muslim_apk)
-    launcher_label = f"TJ Launcher {launcher_ver}"
-    muslim_label = f"Muslim TJ {muslim_ver}"
+    releases = release_files()
     run = (f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
            f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
     client = TelegramClient(
@@ -110,31 +120,18 @@ async def main():
         await client.connect()
         if not await client.is_user_authorized():
             raise RuntimeError("Archive login expired")
-        launcher_title, muslim_title = "TJ Launcher", "Muslim TJ"
-        topic_ids = {
-            launcher_title: int(os.environ["TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER"]),
-            muslim_title: int(os.environ["TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ"]),
-        }
-        if len(set(topic_ids.values())) != 2:
-            raise RuntimeError("Both apps need different archive topics")
-        for title, topic_id in topic_ids.items():
+        sends = []
+        for title, topic_id, app_version, apk, archive in releases:
             await destination(client, chat_id, title, topic_id)
-        apk_type = "application/vnd.android.package-archive"
-        sends = (
-            (launcher_apk, apk_type, launcher_title,
-             f'{html.escape(launcher_label)}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
-            (launcher_zip, "application/zip", launcher_title,
-             html.escape(f"{launcher_label} — исходный код и ключи")),
-            (muslim_apk, apk_type, muslim_title,
-             f'{html.escape(muslim_label)}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'),
-            (muslim_zip, "application/zip", muslim_title,
-             html.escape(f"{muslim_label} — исходный код и ключи")),
-        )
-        for path, mime, title, caption in sends:
+            label = html.escape(f"{title} {app_version}")
+            sends.append((apk, "application/vnd.android.package-archive", title, topic_id,
+                          f'{label}\n<a href="{html.escape(run)}">Сборка на GitHub</a>'))
+            sends.append((archive, "application/zip", title, topic_id,
+                          f"{label} — исходный код и ключи"))
+        for path, mime, title, topic_id, caption in sends:
             filename = path.name
             upload = await client.upload_file(str(path), file_name=filename)
             # Recheck access after the long upload, immediately before publishing.
-            topic_id = topic_ids[title]
             group = await destination(client, chat_id, title, topic_id)
             message = await client.send_file(
                 group, upload, force_document=True, mime_type=mime,

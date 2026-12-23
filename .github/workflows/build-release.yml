@@ -3,6 +3,15 @@ name: Build Release APK
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: "Application to build, verify and archive"
+        type: choice
+        required: true
+        default: both
+        options:
+          - both
+          - tj-launcher
+          - muslim-tj
       release_tag:
         description: "Release tag (e.g. tj-pair-v1.0.0)"
         required: false
@@ -14,7 +23,7 @@ on:
         default: true
         type: boolean
       create_public_draft:
-        description: "Create or refresh drafts in both public update repositories"
+        description: "Create or refresh drafts in the selected public update repositories"
         required: false
         default: true
         type: boolean
@@ -48,30 +57,59 @@ jobs:
         with:
           cache-read-only: false
 
-      - name: Test both projects and build signed releases
+      - name: Test and verify selected signed releases
         id: verify
         env:
+          TARGET: ${{ inputs.target }}
           INPUT_TAG: ${{ inputs.release_tag }}
-          TJ_LAUNCHER_P12_BASE64: ${{ secrets.TJ_LAUNCHER_P12_BASE64 }}
-          TJ_LAUNCHER_PASSWORD: ${{ secrets.TJ_LAUNCHER_PASSWORD }}
-          MUSLIM_TJ_P12_BASE64: ${{ secrets.MUSLIM_TJ_P12_BASE64 }}
-          MUSLIM_TJ_PASSWORD: ${{ secrets.MUSLIM_TJ_PASSWORD }}
+          TJ_LAUNCHER_P12_BASE64: ${{ inputs.target != 'muslim-tj' && secrets.TJ_LAUNCHER_P12_BASE64 || '' }}
+          TJ_LAUNCHER_PASSWORD: ${{ inputs.target != 'muslim-tj' && secrets.TJ_LAUNCHER_PASSWORD || '' }}
+          MUSLIM_TJ_P12_BASE64: ${{ inputs.target != 'tj-launcher' && secrets.MUSLIM_TJ_P12_BASE64 || '' }}
+          MUSLIM_TJ_PASSWORD: ${{ inputs.target != 'tj-launcher' && secrets.MUSLIM_TJ_PASSWORD || '' }}
         run: |
           set -euo pipefail
           umask 077
           mkdir -m 700 "$RUNNER_TEMP/signing"
-          export TJ_LAUNCHER_KEYSTORE="$RUNNER_TEMP/signing/TJ-Launcher.p12"
-          export MUSLIM_TJ_KEYSTORE="$RUNNER_TEMP/signing/Muslim-TJ.p12"
-          printf %s "$TJ_LAUNCHER_P12_BASE64" | base64 -d > "$TJ_LAUNCHER_KEYSTORE"
-          printf %s "$MUSLIM_TJ_P12_BASE64" | base64 -d > "$MUSLIM_TJ_KEYSTORE"
+          version_of() {
+            local version
+            version=$(awk -F'"' '/versionName =/ {print $2; exit}' "$1/app/build.gradle.kts")
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+            echo "$version"
+          }
+          launcher_version=
+          muslim_version=
+          case "$TARGET" in
+            both|tj-launcher|muslim-tj) ;;
+            *) echo "Invalid target" >&2; exit 1 ;;
+          esac
+          if [[ "$TARGET" != muslim-tj ]]; then
+            launcher_version=$(version_of TJ-Launcher)
+            export TJ_LAUNCHER_KEYSTORE="$RUNNER_TEMP/signing/TJ-Launcher.p12"
+            printf %s "$TJ_LAUNCHER_P12_BASE64" | base64 -d > "$TJ_LAUNCHER_KEYSTORE"
+            title="TJ Launcher $launcher_version"
+            default_tag="tj-launcher-v$launcher_version"
+          fi
+          if [[ "$TARGET" != tj-launcher ]]; then
+            muslim_version=$(version_of Muslim-TJ)
+            export MUSLIM_TJ_KEYSTORE="$RUNNER_TEMP/signing/Muslim-TJ.p12"
+            printf %s "$MUSLIM_TJ_P12_BASE64" | base64 -d > "$MUSLIM_TJ_KEYSTORE"
+            title="Muslim TJ $muslim_version"
+            default_tag="muslim-tj-v$muslim_version"
+          fi
           unset TJ_LAUNCHER_P12_BASE64 MUSLIM_TJ_P12_BASE64
-          version=$(awk -F'"' '/versionName =/ {print $2; exit}' TJ-Launcher/app/build.gradle.kts)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="${INPUT_TAG:-tj-pair-v$version}"
+          if [[ "$TARGET" == both ]]; then
+            title="TJ Launcher $launcher_version и Muslim TJ $muslim_version"
+            default_tag="tj-pair-v$launcher_version"
+            if [[ "$launcher_version" != "$muslim_version" ]]; then
+              default_tag+="-muslim-v$muslim_version"
+            fi
+          fi
+          tag="${INPUT_TAG:-$default_tag}"
           [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
           bt="$ANDROID_HOME/build-tools/35.0.0"
           build_project() {
-            local project=$1 package=$2 file="$RUNNER_TEMP/$1-$version.apk"
+            local project=$1 package=$2 version=$3 repo=$4
+            local file="$RUNNER_TEMP/$project-$version.apk"
             (cd "$project" && ./gradlew testDebugUnitTest assembleRelease --build-cache --no-daemon)
             cp "$project/app/build/outputs/apk/release/app-release.apk" "$file"
             "$bt/apksigner" verify --print-certs "$file" > "$RUNNER_TEMP/$project.cert"
@@ -80,55 +118,68 @@ jobs:
             code=$(awk -F'=' '/versionCode =/ {gsub(/ /, "", $2); print $2; exit}' "$project/app/build.gradle.kts")
             grep -F "package: name='$package' versionCode='$code' versionName='$version'" "$RUNNER_TEMP/$project.info"
             grep -F "launchable-activity: name='$package." "$RUNNER_TEMP/$project.info"
+            python3 -I .github/scripts/make_update_manifest.py "$project" "$package" "$file" "$RUNNER_TEMP/$project.cert" "$repo" "$RUNNER_TEMP/updates/$project"
           }
-          build_project TJ-Launcher com.tjlauncher.app
-          test -s TJ-Launcher/app/build/outputs/mapping/release/mapping.txt
-          python3 -I .github/scripts/verify_launcher_dex.py "$RUNNER_TEMP/TJ-Launcher-$version.apk"
-          build_project Muslim-TJ com.muslimtj.app
-          ! grep -Eq 'LOCATION|SCHEDULE_EXACT_ALARM|ACCESS_NOTIFICATION_POLICY|FOREGROUND_SERVICE_MEDIA_PLAYBACK' "$RUNNER_TEMP/TJ-Launcher.info" || exit 1
-          ! grep -q 'REQUEST_DELETE_PACKAGES' "$RUNNER_TEMP/Muslim-TJ.info" || exit 1
-          test "$(grep -h 'certificate SHA-256 digest:' "$RUNNER_TEMP/"*.cert | sort -u | wc -l)" -eq 2
-          python3 -I .github/scripts/make_update_manifest.py TJ-Launcher com.tjlauncher.app "$RUNNER_TEMP/TJ-Launcher-$version.apk" "$RUNNER_TEMP/TJ-Launcher.cert" tj-launcher-updates "$RUNNER_TEMP/updates/TJ-Launcher"
-          python3 -I .github/scripts/make_update_manifest.py Muslim-TJ com.muslimtj.app "$RUNNER_TEMP/Muslim-TJ-$version.apk" "$RUNNER_TEMP/Muslim-TJ.cert" muslim-tj-updates "$RUNNER_TEMP/updates/Muslim-TJ"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ -n "$launcher_version" ]]; then
+            build_project TJ-Launcher com.tjlauncher.app "$launcher_version" tj-launcher-updates
+            test -s TJ-Launcher/app/build/outputs/mapping/release/mapping.txt
+            python3 -I .github/scripts/verify_launcher_dex.py "$RUNNER_TEMP/TJ-Launcher-$launcher_version.apk"
+            ! grep -Eq 'LOCATION|SCHEDULE_EXACT_ALARM|ACCESS_NOTIFICATION_POLICY|FOREGROUND_SERVICE_MEDIA_PLAYBACK' "$RUNNER_TEMP/TJ-Launcher.info" || exit 1
+          fi
+          if [[ -n "$muslim_version" ]]; then
+            build_project Muslim-TJ com.muslimtj.app "$muslim_version" muslim-tj-updates
+            ! grep -q 'REQUEST_DELETE_PACKAGES' "$RUNNER_TEMP/Muslim-TJ.info" || exit 1
+          fi
+          if [[ "$TARGET" == both ]]; then
+            test "$(grep -h 'certificate SHA-256 digest:' "$RUNNER_TEMP/"{TJ-Launcher,Muslim-TJ}.cert | sort -u | wc -l)" -eq 2
+          fi
+          # Empty version means this app is excluded from every downstream step.
+          echo "TJ_LAUNCHER_VERSION=$launcher_version" >> "$GITHUB_ENV"
+          echo "MUSLIM_TJ_VERSION=$muslim_version" >> "$GITHUB_ENV"
+          echo "title=$title" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Prepare private source, APKs and signing backup
         if: ${{ inputs.publish_private_release }}
         env:
-          VERSION: ${{ steps.verify.outputs.version }}
-          TJ_LAUNCHER_PASSWORD: ${{ secrets.TJ_LAUNCHER_PASSWORD }}
-          MUSLIM_TJ_PASSWORD: ${{ secrets.MUSLIM_TJ_PASSWORD }}
+          TJ_LAUNCHER_PASSWORD: ${{ inputs.target != 'muslim-tj' && secrets.TJ_LAUNCHER_PASSWORD || '' }}
+          MUSLIM_TJ_PASSWORD: ${{ inputs.target != 'tj-launcher' && secrets.MUSLIM_TJ_PASSWORD || '' }}
         run: |
           set -euo pipefail
           umask 077
           dir="$RUNNER_TEMP/private-backup"
           mkdir -m 700 "$dir"
           pack_app() {
-            local project=$1 package=$2 other=$3
-            local archive="$dir/$project-$VERSION-Full-Source-PRIVATE.zip"
+            local project=$1 package=$2 other=$3 version=$4
+            local archive="$dir/$project-$version-Full-Source-PRIVATE.zip"
             git archive --format=zip -o "$archive" "$GITHUB_SHA" -- "$project" .github/scripts/make_update_manifest.py README.md .gitignore
-            python3 -I .github/scripts/backup_pair.py "$archive" "$project" "$package" "$other"
+            VERSION="$version" python3 -I .github/scripts/backup_pair.py "$archive" "$project" "$package" "$other"
           }
-          pack_app TJ-Launcher com.tjlauncher.app Muslim-TJ
-          pack_app Muslim-TJ com.muslimtj.app TJ-Launcher
+          if [[ -n "$TJ_LAUNCHER_VERSION" ]]; then
+            pack_app TJ-Launcher com.tjlauncher.app Muslim-TJ "$TJ_LAUNCHER_VERSION"
+          fi
+          if [[ -n "$MUSLIM_TJ_VERSION" ]]; then
+            pack_app Muslim-TJ com.muslimtj.app TJ-Launcher "$MUSLIM_TJ_VERSION"
+          fi
 
       - name: Upload only to the private backup repository
         if: ${{ inputs.publish_private_release }}
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_BACKUP_TOKEN }}
           TAG: ${{ steps.verify.outputs.tag }}
-          VERSION: ${{ steps.verify.outputs.version }}
         run: |
           set -euo pipefail
           : "${GH_TOKEN:?Missing backup token}"
           vault=UMEDJON12/umedjon-private-backups
           [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
           ref="$TAG"
-          archives=(
-            "$RUNNER_TEMP/private-backup/TJ-Launcher-$VERSION-Full-Source-PRIVATE.zip"
-            "$RUNNER_TEMP/private-backup/Muslim-TJ-$VERSION-Full-Source-PRIVATE.zip"
-          )
+          archives=()
+          if [[ -n "$TJ_LAUNCHER_VERSION" ]]; then
+            archives+=("$RUNNER_TEMP/private-backup/TJ-Launcher-$TJ_LAUNCHER_VERSION-Full-Source-PRIVATE.zip")
+          fi
+          if [[ -n "$MUSLIM_TJ_VERSION" ]]; then
+            archives+=("$RUNNER_TEMP/private-backup/Muslim-TJ-$MUSLIM_TJ_VERSION-Full-Source-PRIVATE.zip")
+          fi
           for archive in "${archives[@]}"; do test -s "$archive"; done
           # Reject a renamed, replaced or non-private destination.
           [[ "$(gh api "repos/$vault" --jq '.id == 1504704130 and .private and .visibility == "private" and .full_name == "UMEDJON12/umedjon-private-backups"')" == true ]]
@@ -169,15 +220,13 @@ jobs:
         continue-on-error: true
         timeout-minutes: 8
         env:
-          VERIFIED_APK: ${{ runner.temp }}/TJ-Launcher-${{ steps.verify.outputs.version }}.apk
-          SECOND_APK: ${{ runner.temp }}/Muslim-TJ-${{ steps.verify.outputs.version }}.apk
           SOURCE_DIR: ${{ runner.temp }}/private-backup
           TG_ARCHIVE_API_ID: ${{ secrets.TG_ARCHIVE_API_ID }}
           TG_ARCHIVE_API_HASH: ${{ secrets.TG_ARCHIVE_API_HASH }}
           TG_ARCHIVE_SESSION: ${{ secrets.TG_ARCHIVE_SESSION }}
           TG_ARCHIVE_CHAT_ID: ${{ secrets.TG_ARCHIVE_CHAT_ID }}
-          TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER: ${{ secrets.TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER }}
-          TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ: ${{ secrets.TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ }}
+          TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER: ${{ inputs.target != 'muslim-tj' && secrets.TG_ARCHIVE_TOPIC_ID_TJ_LAUNCHER || '' }}
+          TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ: ${{ inputs.target != 'tj-launcher' && secrets.TG_ARCHIVE_TOPIC_ID_MUSLIM_TJ || '' }}
         run: '"$RUNNER_TEMP/tg-archive/bin/python" -I .github/scripts/archive_telegram.py'
 
       - name: Remove signing files and private backup
@@ -188,16 +237,22 @@ jobs:
         if: ${{ inputs.publish_private_release }}
         env:
           GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ steps.verify.outputs.title }}
           TAG: ${{ steps.verify.outputs.tag }}
-          VERSION: ${{ steps.verify.outputs.version }}
         run: |
           set -euo pipefail
-          files=("$RUNNER_TEMP/TJ-Launcher-$VERSION.apk" "$RUNNER_TEMP/Muslim-TJ-$VERSION.apk")
+          files=()
+          if [[ -n "$TJ_LAUNCHER_VERSION" ]]; then
+            files+=("$RUNNER_TEMP/TJ-Launcher-$TJ_LAUNCHER_VERSION.apk")
+          fi
+          if [[ -n "$MUSLIM_TJ_VERSION" ]]; then
+            files+=("$RUNNER_TEMP/Muslim-TJ-$MUSLIM_TJ_VERSION.apk")
+          fi
           if gh release view "$TAG" --json isDraft > "$RUNNER_TEMP/draft.json" 2>/dev/null; then
             [[ "$(jq -r .isDraft "$RUNNER_TEMP/draft.json")" == true ]]
             gh release upload "$TAG" "${files[@]}" --clobber
           else
-            gh release create "$TAG" "${files[@]}" --draft --target "$GITHUB_SHA" --title "TJ Launcher и Muslim TJ $VERSION" --notes "Два независимых приложения. Для переноса настроек сначала экспортируйте профиль версии 1.0.11."
+            gh release create "$TAG" "${files[@]}" --draft --target "$GITHUB_SHA" --title "$TITLE" --notes "Для переноса настроек сначала экспортируйте профиль версии 1.0.11."
           fi
           gh release view "$TAG" --json url --jq .url | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -206,13 +261,12 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
-          VERSION: ${{ steps.verify.outputs.version }}
         run: |
           set -euo pipefail
-          : "${GH_TOKEN:?Missing UPDATES_REPO_TOKEN (Contents: write on both update repositories)}"
+          : "${GH_TOKEN:?Missing UPDATES_REPO_TOKEN (Contents: write on selected update repositories)}"
           publish() {
-            local project=$1 repo=UMEDJON12/$2 title=$3
-            local apk="$RUNNER_TEMP/$project-$VERSION.apk" manifest="$RUNNER_TEMP/updates/$project/update.json"
+            local project=$1 repo=UMEDJON12/$2 title=$3 version=$4
+            local apk="$RUNNER_TEMP/$project-$version.apk" manifest="$RUNNER_TEMP/updates/$project/update.json"
             local tag notes id
             tag=$(python3 -c 'import json,sys; print("v"+json.load(open(sys.argv[1]))["versionName"])' "$manifest")
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -230,5 +284,9 @@ jobs:
             test -n "$url"
             echo "[$title update draft $tag]($url)" | tee -a "$GITHUB_STEP_SUMMARY"
           }
-          publish TJ-Launcher tj-launcher-updates "TJ Launcher"
-          publish Muslim-TJ muslim-tj-updates "Muslim TJ"
+          if [[ -n "$TJ_LAUNCHER_VERSION" ]]; then
+            publish TJ-Launcher tj-launcher-updates "TJ Launcher" "$TJ_LAUNCHER_VERSION"
+          fi
+          if [[ -n "$MUSLIM_TJ_VERSION" ]]; then
+            publish Muslim-TJ muslim-tj-updates "Muslim TJ" "$MUSLIM_TJ_VERSION"
+          fi
