@@ -235,17 +235,66 @@ open class BaseActivity : FragmentActivity() {
         })
     }
 
-    fun LinearLayout.toggle(label: String, checked: Boolean, changed: (Boolean) -> Unit): Switch =
-        Switch(this@BaseActivity).apply {
-            text = label
-            setTextColor(palette.title)
-            textSize = 16f
-            minHeight = dp(52)
-            setPadding(dp(9), dp(5), dp(9), dp(5))
-            isChecked = checked
-            setOnCheckedChangeListener { _, value -> changed(value) }
-            this@toggle.addView(this, LinearLayout.LayoutParams(-1, -2))
+    protected var lastSettingTitle: String? = null
+
+    fun LinearLayout.settingRow(title: String, hint: String, value: String = "", checked: Boolean? = null,
+                                icon: Int? = null, selected: Boolean = false, action: (Boolean) -> Unit) {
+        val line = row().apply {
+            tag = title
+            isSelected = selected
+            minimumHeight = dp(60)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = ripple(palette.surface)
+            isFocusable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = listOf(title, hint, value).filter { it.isNotBlank() }.joinToString(", ")
         }
+        if (icon != null) line.addView(ImageView(this@BaseActivity).apply {
+            setImageResource(icon)
+            imageTintList = ColorStateList.valueOf(palette.accent)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(10) })
+        line.addView(column().apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(text(title, 17f).apply {
+                setTextColor(palette.title)
+                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                setPadding(0, 0, dp(8), 0)
+            })
+            addView(text(hint, 14f).apply { setPadding(0, dp(4), dp(8), 0) })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val control = if (checked == null) null else Switch(this@BaseActivity).apply {
+            isChecked = checked
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            line.addView(this)
+        }
+        if (value.isNotEmpty()) line.addView(text(value, 15f).apply {
+            maxWidth = minOf(dp(144), resources.displayMetrics.widthPixels / 3)
+            setTextColor(palette.title)
+            setPadding(0, 0, 0, 0)
+            gravity = Gravity.END
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(-2, -2))
+        line.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = if (control == null) Button::class.java.name else Switch::class.java.name
+                info.isCheckable = control != null
+                info.isChecked = control?.isChecked == true
+            }
+        }
+        line.setOnClickListener {
+            lastSettingTitle = title
+            control?.toggle()
+            action(control?.isChecked == true)
+        }
+        addView(line, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
+    }
+
+    fun LinearLayout.toggle(label: String, checked: Boolean, hint: String, changed: (Boolean) -> Unit) =
+        settingRow(label, hint, checked = checked, action = changed)
 
     fun input(hint: String, initial: String = "", type: Int = InputType.TYPE_CLASS_TEXT): EditText =
         EditText(this).apply {
@@ -265,7 +314,9 @@ open class BaseActivity : FragmentActivity() {
         }
         if (selected >= 0) builder.setSingleChoiceItems(options.toTypedArray(), selected, click)
         else builder.setItems(options.toTypedArray(), click)
-        builder.setNegativeButton(android.R.string.cancel, null).show().window?.let { applyNavigationAppearance(it) }
+        val dialog = builder.setNegativeButton(android.R.string.cancel, null).show()
+        dialog.window?.let { applyNavigationAppearance(it) }
+        if (selected in options.indices) dialog.listView.setSelection(selected)
     }
 
     fun edit(title: String, fields: List<EditText>, action: () -> Boolean) {
@@ -283,18 +334,8 @@ open class BaseActivity : FragmentActivity() {
     }
 
     fun number(label: String, value: Int, range: IntRange, changed: (Int) -> Unit) {
-        val field = input(label, value.toString(), InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED)
-        edit(label, listOf(field)) {
-            val number = field.text.toString().toIntOrNull()
-            if (number == null || number !in range) {
-                field.error = tr("Enter ${range.first} to ${range.last}", "Введите число от ${range.first} до ${range.last}",
-                    "Аз ${range.first} то ${range.last} ворид кунед")
-                false
-            } else {
-                changed(number)
-                true
-            }
-        }
+        val values = numberChoices(range, value)
+        choose(label, values.map(Int::toString), values.indexOf(value.coerceIn(range))) { changed(values[it]) }
     }
 
     fun message(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()

@@ -108,3 +108,9 @@ internal val structuralSettings = setOf(
     "wallpaper","wallpaperShade","homeSearch","screenSearchBar","clockScale","widgetActionsButton",
     "fullWidgets","iconSize","dynamicIcons"
 )
+
+internal fun dragPageStep(x: Int, width: Int, edge: Int, page: Int, count: Int): Int = when {
+    x <= edge && page > 0 -> -1
+    x >= width - edge && page + 1 < count -> 1
+    else -> 0
+}

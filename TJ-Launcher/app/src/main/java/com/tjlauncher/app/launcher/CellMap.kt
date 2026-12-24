@@ -32,6 +32,16 @@ internal class CellMap(val items: List<JSONObject>, requestedRows: Int, val colu
         return PocoLayout.Cell(index / columns,index % columns)
     }
 
+    // Prefer the widest free span on each row, including the bottom row.
+    fun clockSlots(id: String): List<PocoLayout.Cell> = (0 until rows).mapNotNull { row ->
+        (0 until columns).map { col ->
+            val width = (col until columns).takeWhile { c ->
+                at(PocoLayout.Cell(row, c))?.optString("id")?.let { it == id } ?: true
+            }.size
+            PocoLayout.Cell(row, col, width, 1)
+        }.maxByOrNull { it.width }?.takeIf { it.width > 0 }
+    }
+
     fun fitsResize(item: JSONObject, width: Int, height: Int): Boolean {
         val old = cell(item) ?: return false
         val next = old.copy(width = width, height = height)

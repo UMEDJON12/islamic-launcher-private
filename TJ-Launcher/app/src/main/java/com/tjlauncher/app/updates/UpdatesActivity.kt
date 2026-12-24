@@ -165,13 +165,13 @@ class UpdatesActivity : BaseActivity() {
             }
         }
 
-        body.toggle(tr("Check for updates automatically", "Автоматически проверять обновления", "Санҷиши худкори навсозиҳо"), UpdateManager.autoCheck(this)) { on ->
+        body.toggle(tr("Check for updates automatically", "Автоматически проверять обновления", "Санҷиши худкори навсозиҳо"), UpdateManager.autoCheck(this),
+            tr("Check on entry and every minute while the launcher is open. Download starts only when you choose it.",
+            "Проверять при входе и раз в минуту, пока лаунчер открыт. Загрузка начинается только по вашему выбору.",
+            "Ҳангоми воридшавӣ ва ҳар дақиқа то баста шудани лаунчер санҷида мешавад. Зеркашӣ танҳо бо интихоби шумо оғоз мешавад.")) { on ->
             UpdateManager.setAutoCheck(this, on)
             if (on && Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 740)
         }
-        body.note(tr("Check on entry and every minute while the launcher is open. Download starts only when you choose it.",
-            "Проверять при входе и раз в минуту, пока лаунчер открыт. Загрузка начинается только по вашему выбору.",
-            "Ҳангоми воридшавӣ ва ҳар дақиқа то баста шудани лаунчер санҷида мешавад. Зеркашӣ танҳо бо интихоби шумо оғоз мешавад."))
         body.note(tr("Updates are downloaded only from the official public repository of this app and verified by checksum and signature before installation.",
             "Обновления скачиваются только из официального публичного репозитория приложения и проверяются по контрольной сумме и подписи перед установкой.",
             "Навсозиҳо танҳо аз анбори расмии оммавии барнома зеркашӣ ва пеш аз насб бо суммаи назоратӣ ва имзо санҷида мешаванд."))

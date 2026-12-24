@@ -18,5 +18,10 @@
     "tg": "Ҳангоми ворид шудан ба TJ Launcher, агар версияи нав дастрас бошад, равзанаи навсозӣ кушода мешавад. Шумо метавонед навсозиро фавран ё дар замина зеркашӣ кунед ё аз зеркашӣ даст кашед. Матни «Чӣ нав шуд» бо забони интихобкардаи шумо нишон дода мешавад.",
     "ru": "При входе в TJ Launcher появится окно, если доступна новая версия. Можно скачать обновление сразу, продолжить загрузку в фоне или нажать «Отмена». Описание изменений отображается на выбранном языке приложения.",
     "en": "TJ Launcher now shows an update prompt when you open it and a new version is available. You can download the update right away, continue in the background or tap Cancel. Release notes appear in your selected app language."
+  },
+  "1.0.4": {
+    "ru": "Обновили настройки службы спецвозможностей и озвучивание пустых ячеек. Время и дата читаются отдельно. Встроенные часы можно поставить в любую свободную строку. Убрали стрелку у индикатора страниц. При перетаскивании страницы листаются в обе стороны, а в папках можно выбрать точное место вставки. Ярлык TJ Launcher открывает настройки. По умолчанию «Назад» возвращает в меню приложений. У настроек появились пояснения, числа выбираются из списка.",
+    "en": "Updated accessibility service settings and empty cell announcements. Time and date are read separately. Place the built-in clock on any row with free space. Removed the arrow beside the page dots. Drag to either edge to turn pages, or hold over a folder to pick an insertion position. The TJ Launcher icon opens settings. Back returns to the app drawer by default. Settings now include descriptions and number lists.",
+    "tg": "Танзимоти хидмати дастрасӣ ва овоздиҳии хонаҳои холӣ нав шуд. Вақт ва сана алоҳида хонда мешаванд. Соати дохилиро дар ҳар сатри дорои ҷойи холӣ гузоред. Тирчаи назди нуқтаҳои саҳифа бардошта шуд. Ҳангоми кашидан саҳифаҳо ба ҳар ду самт мегузаранд ва ҷойро дар ҷузвдон интихоб кардан мумкин аст. Нишонаи TJ Launcher танзимотро мекушояд. Бо нобаёнӣ «Бозгашт» ба рӯйхати барномаҳо мебарад. Ба танзимот шарҳҳо ва рӯйхати интихобии ададҳо илова шуданд."
   }
 }

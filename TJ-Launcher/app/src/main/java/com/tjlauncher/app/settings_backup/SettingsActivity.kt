@@ -22,6 +22,8 @@ import com.tjlauncher.app.diagnostics.Diagnostics
 import com.tjlauncher.app.launcher.LauncherAccessibility
 import com.tjlauncher.app.launcher.ScreenSearch
 import com.tjlauncher.app.launcher.ScreenSearchTile
+import com.tjlauncher.app.launcher.ReaderFocus
+import com.tjlauncher.app.launcher.hasScreenReader
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -68,7 +70,20 @@ class SettingsActivity : BaseActivity() {
         Store.change(key to value)
     }
 
+    private val readerFocus = ReaderFocus()
+    private val scrollPositions = mutableMapOf<String, Int>()
+    private val selectedRows = mutableMapOf<String, String>()
+    private var renderedPage: String? = null
+    private var settingsScroll: ScrollView? = null
+
     private fun render() {
+        renderedPage?.let { old ->
+            settingsScroll?.let { scrollPositions[old] = it.scrollY }
+            lastSettingTitle?.let { selectedRows[old] = it }
+        }
+        lastSettingTitle = null
+        renderedPage = page
+        readerFocus.cancel()
         val title = when (page) {
             "home" -> tr("Home screen", "Рабочий стол", "Мизи корӣ")
             "dock" -> tr("Dock", "Док-бар", "Лавҳаи поён")
@@ -98,6 +113,16 @@ class SettingsActivity : BaseActivity() {
             "backup" -> backup(body)
             else -> main(body)
         }
+        val scroll = body.parent as ScrollView
+        settingsScroll = scroll
+        val offset = scrollPositions[page] ?: 0
+        if (offset > 0) scroll.post { scroll.scrollTo(0, offset) }
+        if (hasScreenReader()) {
+            readerFocus.observe(body)
+            selectedRows[page]?.let { label ->
+                readerFocus.afterLayout(body) { body.findViewWithTag<android.view.View>(label) }
+            }
+        }
     }
 
     private fun main(body: LinearLayout) = with(body) {
@@ -116,11 +141,10 @@ class SettingsActivity : BaseActivity() {
             return group
         }
         fun LinearLayout.item(page: String, icon: Int, label: String) {
-            iconRow(icon, label) { route(page) }.background = ripple()
+            val key = when (page) { "dock" -> "dockSection"; "theme" -> "appearance"; else -> page }
+            settingRow(label, explanation(key), icon = icon) { route(page) }
         }
         val launcher = section(tr("Launcher", "Лаунчер", "Лаунчер"), R.drawable.ui_home)
-        launcher.iconRow(R.drawable.ui_home, tr("Choose the default launcher", "Выбрать лаунчер по умолчанию",
-            "Интихоби лаунчери пешфарз")) { requestHomeRole() }.background = ripple()
         launcher.item("home", R.drawable.ui_home, tr("Home screen", "Рабочий стол", "Мизи корӣ"))
         launcher.item("dock", R.drawable.ui_up, tr("Dock", "Док-бар", "Лавҳаи поён"))
         launcher.item("drawer", R.drawable.ui_alphabet, tr("App drawer", "Меню приложений", "Рӯйхати барномаҳо"))
@@ -130,15 +154,17 @@ class SettingsActivity : BaseActivity() {
 
         val system = section(tr("System", "Система", "Система"), R.drawable.ui_settings)
         system.item("accessibility", R.drawable.ui_book, tr("Accessibility", "Доступность", "Дастрасӣ"))
-        system.iconRow(R.drawable.ui_next, tr("App updates", "Обновления приложения", "Навсозии барнома")) {
+        system.settingRow(tr("App updates", "Обновления приложения", "Навсозии барнома"), explanation("updates"), icon = R.drawable.ui_next) {
             startActivity(Intent(this@SettingsActivity, com.tjlauncher.app.updates.UpdatesActivity::class.java))
-        }.background = ripple()
+        }
         system.item("diagnostics", R.drawable.ui_settings, tr("Diagnostics", "Диагностика", "Ташхис"))
+        system.settingRow(tr("Choose the default launcher", "Выбрать лаунчер по умолчанию",
+            "Интихоби лаунчери пешфарз"), explanation("defaultHome"), icon = R.drawable.ui_home) { requestHomeRole() }
         system.item("permissions", R.drawable.ui_settings, tr("Android permissions", "Разрешения Android", "Иҷозатҳои Android"))
         system.item("backup", R.drawable.ui_book, tr("Backup and reset", "Резервная копия и сброс", "Нусхаи эҳтиётӣ ва барқарорӣ"))
-        system.iconRow(R.drawable.ui_next, tr("Run setup wizard", "Мастер настройки", "Роҳнамои танзим")) {
+        system.settingRow(tr("Run setup wizard", "Мастер настройки", "Роҳнамои танзим"), explanation("wizard"), icon = R.drawable.ui_next) {
             startActivity(Intent(this@SettingsActivity, OnboardingActivity::class.java))
-        }.background = ripple()
+        }
         val langs = listOf("" to tr("System", "Системный", "Забони система"), "ru" to "Русский", "tg" to "Тоҷикӣ", "en" to "English")
         system.choice(tr("Language", "Язык", "Забон"), "language", langs, "") { value ->
             if (Build.VERSION.SDK_INT >= 33) getSystemService(LocaleManager::class.java).applicationLocales =
@@ -152,7 +178,8 @@ class SettingsActivity : BaseActivity() {
             "Запускает системное «Обвести и найти» на поддерживаемых устройствах, если Google выбран помощником по умолчанию (иначе открывает Google-помощника). Для быстрого отклика отключите ограничения батареи для приложения Google.",
             "Дар дастгоҳҳои дастгиришаванда «Давр кашида ҷустуҷӯ кардан»-ро мекушояд, агар Google ёвари пешфарз бошад (дар акси ҳол ёвари Google кушода мешавад). Барои кори зуд маҳдудияти батареяи Google-ро хомӯш кунед."))
         setting(tr("Quick Settings tile", "Плитка быстрых настроек", "Сафҳаи танзимоти зуд"), "screenSearchTile", true)
-        if (Build.VERSION.SDK_INT >= 33) button(tr("Add tile", "Добавить плитку", "Илова кардани сафҳа")) {
+        if (Build.VERSION.SDK_INT >= 33) settingRow(tr("Add tile", "Добавить плитку", "Илова кардани сафҳа"),
+            tr("Pin screen search to Android Quick Settings.", "Закрепите поиск по экрану в шторке Android.", "Ҷустуҷӯи экранро дар танзимоти зуди Android ҷойгир кунед.")) {
             getSystemService(StatusBarManager::class.java)?.requestAddTileService(
                 ComponentName(this@SettingsActivity, ScreenSearchTile::class.java), ScreenSearch.label(this@SettingsActivity),
                 android.graphics.drawable.Icon.createWithResource(this@SettingsActivity, R.drawable.ui_screen_search),
@@ -167,7 +194,7 @@ class SettingsActivity : BaseActivity() {
             }
         }
         fun serviceOption(label: String, key: String) {
-            toggle(label, Store.bool(key)) { value ->
+            toggle(label, Store.bool(key), explanation(key)) { value ->
                 save(key, value)
                 LauncherAccessibility.connected?.updateSearchMethods()
                 if (value && LauncherAccessibility.connected == null) openSystem(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -175,21 +202,24 @@ class SettingsActivity : BaseActivity() {
         }
         serviceOption(tr("Accessibility navigation button", "Кнопка спецвозможностей", "Тугмаи имкониятҳои махсус"), "screenSearchAccessButton")
         serviceOption(tr("Hold the bottom screen edge", "Удержание у нижнего края", "Нигоҳ доштан дар канори поён"), "screenSearchHold")
-        button(tr("Accessibility shortcut settings", "Настроить ярлык спецвозможностей", "Танзими миёнабури дастрасӣ")) {
+        settingRow(tr("Accessibility shortcut settings", "Настроить ярлык спецвозможностей", "Танзими миёнабури дастрасӣ"),
+            tr("Choose an available shortcut in Android settings.", "Выберите доступный ярлык в настройках Android.", "Дар танзимоти Android миёнабури дастрасро интихоб кунед.")) {
             openSystem(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
         setting(tr("Button in the launcher search bar", "Кнопка в строке поиска", "Тугма дар ҷустуҷӯи лаунчер"), "screenSearchBar")
-        iconRow(R.drawable.ui_screen_search, tr("Test search launch", "Проверить запуск поиска", "Санҷиши оғоз")) {
+        settingRow(tr("Test search launch", "Проверить запуск поиска", "Санҷиши оғоз"),
+            tr("Open search now to check how it works on this phone.", "Запустите поиск и проверьте, как он работает на этом телефоне.", "Ҷустуҷӯро оғоз карда, корашро дар ин телефон санҷед."), icon = R.drawable.ui_screen_search) {
             ScreenSearch.launch(this@SettingsActivity)
         }
-        button(tr("Default digital assistant", "Помощник по умолчанию", "Ёвари пешфарз")) {
+        settingRow(tr("Default digital assistant", "Помощник по умолчанию", "Ёвари пешфарз"),
+            tr("Choose which assistant handles search requests.", "Выберите помощника, который будет выполнять поиск.", "Ёвареро интихоб кунед, ки ҷустуҷӯро иҷро кунад.")) {
             if (!runCatching { startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) }.isSuccess)
                 openSystem(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
         }
     }
 
     private fun LinearLayout.setting(title: String, key: String, initial: Boolean = false) {
-        toggle(title, Store.bool(key, initial)) { save(key, it) }
+        toggle(title, Store.bool(key, initial), explanation(key)) { save(key, it) }
     }
 
     private fun LinearLayout.scale(title: String, key: String, initial: Int, range: IntRange) {
@@ -213,7 +243,7 @@ class SettingsActivity : BaseActivity() {
             save(key, newValue)
             render()
         }
-        button("$title · $shown") {
+        settingRow(title, explanation(key), shown) {
             if (disableable) choose(title, listOf(off, tr("Set minutes", "Задать минуты", "Танзими дақиқаҳо")), if (value == -1) 0 else 1) {
                 if (it == 0) set(-1) else number(title, value.coerceAtLeast(0), 0..range.last, ::set)
             } else number(title, value, range, ::set)
@@ -223,7 +253,7 @@ class SettingsActivity : BaseActivity() {
     private fun LinearLayout.choice(title: String, key: String, choices: List<Pair<String, String>>, initial: String,
                                     changed: (String) -> Unit = {}) {
         val current = Store.text(key, initial)
-        button("$title · ${choices.firstOrNull { it.first == current }?.second ?: choices.first().second}") {
+        settingRow(title, explanation(key), choices.firstOrNull { it.first == current }?.second ?: choices.first().second) {
             choose(title, choices.map { it.second }, choices.indexOfFirst { it.first == current }) {
                 val value = choices[it].first
                 save(key, value)
@@ -234,7 +264,7 @@ class SettingsActivity : BaseActivity() {
     }
 
     private fun LinearLayout.color(title: String, key: String, initial: String) {
-        button("$title · ${Store.text(key, initial).ifBlank { tr("Default", "По умолчанию", "Пешфарз") }}") {
+        settingRow(title, explanation(key), Store.text(key, initial).ifBlank { tr("Default", "По умолчанию", "Пешфарз") }) {
             val field = input(title, Store.text(key, initial))
             edit(title, listOf(field)) {
                 val value = field.text.toString().trim()
@@ -270,38 +300,45 @@ class SettingsActivity : BaseActivity() {
             tr("granted","разрешён","иҷозат дода шуд") else tr("denied","не разрешён","иҷозат дода нашуд")
         val state = if (LauncherNotifications.connected)
             tr("service connected","служба подключена","хидмат пайваст аст") else tr("service disconnected","служба не подключена","хидмат пайваст нест")
-        button(tr("Notification access", "Доступ к уведомлениям", "Дастрасӣ ба огоҳиҳо") + " · $access · $state") {
+        settingRow(tr("Notification access", "Доступ к уведомлениям", "Дастрасӣ ба огоҳиҳо"),
+            tr("Check permission and service status for app badges.", "Проверьте разрешение и состояние службы для счётчиков на значках.",
+                "Иҷозат ва ҳолати хидмати ҳисобкунакҳои нишонаҳоро санҷед."), "$access, $state") {
             openSystem(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
     }
 
     private fun diagnostics(body: LinearLayout) = with(body) {
         val enabled = tr("Enable diagnostics","Включить диагностику","Фаъол кардани ташхис")
-        toggle(enabled, Store.bool("diagnosticsEnabled")) { save("diagnosticsEnabled", it); Diagnostics.configure() }
-        note(tr("Record launcher events and errors.", "Записывать события лаунчера и ошибки.", "Сабти рӯйдодҳо ва хатогиҳои лаунчер."))
-        toggle(tr("Record detailed data","Записывать подробные данные","Сабти маълумоти муфассал"), Store.bool("diagnosticsDetailed")) {
+        toggle(enabled, Store.bool("diagnosticsEnabled"),
+            tr("Record launcher events and errors.", "Записывать события лаунчера и ошибки.", "Сабти рӯйдодҳо ва хатогиҳои лаунчер.")) { save("diagnosticsEnabled", it); Diagnostics.configure() }
+        toggle(tr("Record detailed data","Записывать подробные данные","Сабти маълумоти муфассал"), Store.bool("diagnosticsDetailed"),
+            tr("Details may include app names and notification text.", "В журнале могут быть названия приложений и текст уведомлений.", "Сабт метавонад номи барномаҳо ва матни огоҳиҳоро дошта бошад.")) {
             save("diagnosticsDetailed", it)
             Diagnostics.configure()
         }
-        note(tr("Details may include app names and notification text.", "В журнале могут быть названия приложений и текст уведомлений.", "Сабт метавонад номи барномаҳо ва матни огоҳиҳоро дошта бошад."))
-        button(tr("Mark a problem or delay","Отметить проблему или задержку","Қайд кардани мушкил ё таъхир")) {
+        settingRow(tr("Mark a problem or delay","Отметить проблему или задержку","Қайд кардани мушкил ё таъхир"),
+            tr("Adds a timestamp to help locate this event in the log.", "Ставит отметку времени, чтобы найти событие в журнале.", "Барои ёфтани рӯйдод дар сабт вақтро қайд мекунад.")) {
             if (Store.bool("diagnosticsEnabled")) {
                 Diagnostics.mark()
                 feedback(tr("Marker recorded","Отметка сохранена","Нишона сабт шуд"))
             } else feedback(tr("Turn on diagnostics first", "Сначала включите диагностику", "Аввал ташхисро фаъол кунед"))
         }
-        button(tr("Save log to Downloads","Сохранить журнал в Загрузки","Захира кардани сабт дар Боргириҳо")) {
+        settingRow(tr("Save log to Downloads","Сохранить журнал в Загрузки","Захира кардани сабт дар Боргириҳо"),
+            tr("Saves a text file that you can review on the phone.", "Сохраняет текстовый файл для просмотра на телефоне.", "Барои дидан дар телефон файли матниро сабт мекунад.")) {
             exportDownload(Diagnostics.filename(), "text/plain", ::diagnosticsInput)
         }
-        button(tr("Share log","Поделиться журналом","Мубодилаи сабт")) {
+        settingRow(tr("Share log","Поделиться журналом","Мубодилаи сабт"),
+            tr("Choose where to send the diagnostic report.", "Выберите, куда отправить отчёт диагностики.", "Ҷойи ирсоли ҳисоботи ташхисро интихоб кунед.")) {
             shareFile(Diagnostics.filename(), "text/plain", "shared_diagnostics", ::diagnosticsInput)
         }
-        button(tr("Share last crash","Поделиться последним сбоем","Мубодилаи суқути охирин")) {
+        settingRow(tr("Share last crash","Поделиться последним сбоем","Мубодилаи суқути охирин"),
+            tr("Opens the share menu for the most recent crash report.", "Откроет меню отправки последнего отчёта об ошибке.", "Менюи ирсоли ҳисоботи хатои охиринро мекушояд.")) {
             val crash = Diagnostics.lastCrash()
             if (crash != null) shareFile("TJLauncher-last-crash.txt", "text/plain", "shared_diagnostics") { crash.inputStream() }
             else feedback(tr("No saved crash","Сохранённых отчётов о сбоях нет","Ҳисоботи суқут ёфт нашуд"))
         }
-        button(tr("Clear log","Очистить журнал","Тоза кардани сабт")) {
+        settingRow(tr("Clear log","Очистить журнал","Тоза кардани сабт"),
+            tr("Permanently deletes diagnostic files after confirmation.", "После подтверждения навсегда удалит файлы диагностики.", "Пас аз тасдиқ файлҳои ташхисро пурра ҳазф мекунад.")) {
             AlertDialog.Builder(this@SettingsActivity).setMessage(tr("Permanently erase all diagnostic files?",
                 "Удалить все файлы диагностики без возможности восстановления?",
                 "Ҳамаи файлҳои ташхисро бебозгашт тоза мекунед?"))
@@ -399,13 +436,14 @@ class SettingsActivity : BaseActivity() {
             "glow" to tr("Accent edge","Акцент края","Ранги канор"),"off" to tr("Off","Выключен","Хомӯш")),"system")
         setting(tr("Hide icon pack applications","Скрывать приложения пакетов значков","Пинҳон кардани бастаҳои нишонаҳо"),"hideIconPacks")
         setting(tr("Remember scroll position", "Запоминать позицию прокрутки", "Нигоҳ доштани мавқеи ҳаракат"), "drawerRemember", true)
-        setting(tr("Close after launching an app", "Закрывать меню после запуска приложения", "Пӯшидани рӯйхат пас аз оғоз"), "drawerClose", true)
+        setting(tr("Close after launching an app", "Закрывать меню после запуска приложения", "Пӯшидани рӯйхат пас аз оғоз"), "drawerClose", false)
         setting(tr("Hide tabbed apps from All apps", "Скрывать приложения вкладок из «Все приложения»",
             "Барномаҳои варақаҳоро аз «Ҳамаи барномаҳо» пинҳон кунед"), "hideTabbed")
         setting(tr("Frequently used apps", "Часто используемые приложения", "Барномаҳои серистифода"), "frequent")
         setting(tr("Frequently used apps divider", "Разделитель часто используемых", "Ҷудокунандаи барномаҳои серистифода"), "frequentDivider", true)
         setting(tr("Hide hidden apps from search", "Исключать скрытые из поиска", "Пинҳон кардани барномаҳои пинҳонӣ дар ҷустуҷӯ"), "searchHidden", true)
-        button(tr("Show hidden apps", "Показать скрытые приложения", "Намоиши барномаҳои пинҳон")) {
+        settingRow(tr("Show hidden apps", "Показать скрытые приложения", "Намоиши барномаҳои пинҳон"),
+            tr("Choose an app to return to the list.", "Выберите приложение, которое нужно вернуть в меню.", "Барномаеро интихоб кунед, ки ба рӯйхат баргардад.")) {
             val keys = Store.settings().keys().asSequence().filter { it.startsWith("hide_") && Store.bool(it) }.toList()
             if (keys.isEmpty()) message(tr("No hidden apps", "Нет скрытых приложений", "Барномаи пинҳонӣ нест"))
             else choose(tr("Choose an app to unhide", "Выберите приложение, которое нужно показать", "Барои намоиш барномаро интихоб кунед"),
@@ -413,7 +451,7 @@ class SettingsActivity : BaseActivity() {
                 save(keys[it], null); render()
             }
         }
-        toggle(tr("Notification badges", "Индикаторы уведомлений", "Нишонаҳои огоҳӣ"), Store.bool("badges")) { enabled ->
+        toggle(tr("Notification badges", "Индикаторы уведомлений", "Нишонаҳои огоҳӣ"), Store.bool("badges"), explanation("badges")) { enabled ->
             save("badges", enabled)
             if (enabled && !LauncherNotifications.allowed(this@SettingsActivity)) askNotificationAccess()
         }
@@ -426,7 +464,8 @@ class SettingsActivity : BaseActivity() {
         ),if (Store.bool("badgeLeft")) "topLeft" else "topRight")
         scale(tr("Badge size", "Размер индикатора", "Андозаи нишона"), "badgeSize", 13, 8..22)
         color(tr("Badge color", "Цвет индикатора", "Ранги нишона"), "badgeColor", "#A42635")
-        button(tr("Grant notification access", "Разрешить доступ к уведомлениям", "Иҷозати дастрасӣ ба огоҳиҳо")) {
+        settingRow(tr("Grant notification access", "Разрешить доступ к уведомлениям", "Иҷозати дастрасӣ ба огоҳиҳо"),
+            tr("Open Android settings to let the launcher count notifications.", "Откройте настройки Android и разрешите лаунчеру считать уведомления.", "Дар танзимоти Android ба лаунчер барои ҳисоб кардани огоҳиҳо иҷозат диҳед.")) {
             openSystem(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
     }
@@ -457,18 +496,20 @@ class SettingsActivity : BaseActivity() {
             listOf("" to tr("System icons", "Системные значки", "Нишонаҳои система")) + packs, "") {
             Store.runtime.edit().putLong("iconRevision", SystemClock.elapsedRealtime()).apply()
         }
-        button(tr("Import a TTF font", "Импортировать шрифт TTF", "Ворид кардани ҳуруфи TTF")) {
+        settingRow(tr("Import a TTF font", "Импортировать шрифт TTF", "Ворид кардани ҳуруфи TTF"),
+            tr("Choose a font file on your phone for icon labels.", "Выберите файл шрифта на телефоне для подписей значков.", "Аз телефон барои номи нишонаҳо файли ҳуруфро интихоб кунед.")) {
             startPicker(72, "application/octet-stream", arrayOf("font/ttf", "application/x-font-ttf", "application/octet-stream"))
         }
         setting(tr("Use imported font", "Использовать импортированный шрифт", "Истифодаи ҳуруфи воридшуда"), "customFont")
         val styles = listOf(tr("Normal", "Обычное", "Одӣ"), tr("Bold", "Жирное", "Ғафс"),
             tr("Italic", "Курсив", "Моил"), tr("Bold italic", "Жирный курсив", "Ғафси моил"))
-        button(tr("Font style", "Начертание шрифта", "Услуби ҳуруф") + " · " + styles[Store.int("fontStyle", 0).coerceIn(0, 3)]) {
+        settingRow(tr("Font style", "Начертание шрифта", "Услуби ҳуруф"), explanation("fontStyle"), styles[Store.int("fontStyle", 0).coerceIn(0, 3)]) {
             choose(tr("Font style", "Начертание шрифта", "Услуби ҳуруф"), styles, Store.int("fontStyle", 0)) {
                 save("fontStyle", it); render()
             }
         }
-        button(tr("Clear icon cache", "Очистить кэш значков", "Тоза кардани ҳофизаи нишонаҳо")) {
+        settingRow(tr("Clear icon cache", "Очистить кэш значков", "Тоза кардани ҳофизаи нишонаҳо"),
+            tr("Reloads app icons without changing your layout.", "Заново загрузит значки, сохранив разметку рабочего стола.", "Нишонаҳоро бо нигоҳ доштани тарҳи мизи корӣ аз нав бор мекунад.")) {
             Store.runtime.edit().putLong("iconRevision", SystemClock.elapsedRealtime()).apply()
         }
     }
@@ -503,13 +544,13 @@ class SettingsActivity : BaseActivity() {
         input.forEach { (key, label) -> choice(label, "gesture_$key", actions + apps, if (key in listOf("up1", "up2")) "drawer" else "") }
         val options = listOf(0, 1, 3, 5, 10, 30)
         val title = tr("Lock again after, minutes", "Повторная блокировка приложения, мин", "Қулфи дубора, дақиқа")
-        button("$title · ${Store.int("lockTimeout", 0)}") {
+        settingRow(title, explanation("lockTimeout"), Store.int("lockTimeout", 0).toString()) {
             choose(title, options.map(Int::toString), options.indexOf(Store.int("lockTimeout", 0))) {
                 val timeout = options[it]
                 authorize { save("lockTimeout", timeout); render() }
             }
         }
-        button(tr("Protected apps", "Заблокированные приложения", "Барномаҳои қулфшуда")) {
+        settingRow(tr("Protected apps", "Заблокированные приложения", "Барномаҳои қулфшуда"), explanation("protectedApps")) {
             val installed = installedActions().distinctBy { it.first }
             val keys = installed.map { "lock_" + it.first.removePrefix("app:") }
             val checked = BooleanArray(keys.size) { Store.bool(keys[it]) }
@@ -561,12 +602,14 @@ class SettingsActivity : BaseActivity() {
         notificationAccess(this)
         fun status(condition: Boolean) = if (condition) tr("allowed", "разрешено", "иҷозат дода шуд")
         else tr("not allowed", "не разрешено", "иҷозат дода нашуд")
-        button(tr("Accessibility shortcuts", "Служба специальных возможностей", "Хидмати дастрасӣ")) {
+        settingRow(tr("Accessibility shortcuts", "Служба специальных возможностей", "Хидмати дастрасӣ"),
+            tr("Open Android settings to enable TJ Launcher for system gestures.", "Включите службу TJ Launcher в Android для выполнения системных действий.", "Барои амалҳои система хидмати TJ Launcher-ро дар Android фаъол кунед.")) {
             openSystem(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
         val admin = ComponentName(this@SettingsActivity, LockAdmin::class.java)
-        button(tr("Device admin for screen lock", "Администратор для блокировки экрана", "Мудири дастгоҳ барои қулфи экран") +
-            " · " + status(getSystemService(DevicePolicyManager::class.java).isAdminActive(admin))) {
+        settingRow(tr("Device admin for screen lock", "Администратор для блокировки экрана", "Мудири дастгоҳ барои қулфи экран"),
+            tr("Allows the launcher to lock the phone with a gesture.", "Позволяет лаунчеру блокировать телефон жестом.",
+                "Ба лаунчер иҷозат медиҳад, ки телефонро бо ишора қулф кунад."), status(getSystemService(DevicePolicyManager::class.java).isAdminActive(admin))) {
             openSystem(Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
                 .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, tr("Optional screen-lock gesture", "Для жеста блокировки экрана", "Барои имои қулфи экран")))
         }
@@ -581,7 +624,8 @@ class SettingsActivity : BaseActivity() {
             Store.write("layoutProfiles",rows.jsonArray())
             render()
         }
-        body.button(tr("Save current layout as a new profile","Сохранить текущую разметку как новый профиль","Сабти тарҳи ҷорӣ ҳамчун профили нав")) {
+        body.settingRow(tr("Save current layout as a new profile","Сохранить текущую разметку как новый профиль","Сабти тарҳи ҷорӣ ҳамчун профили нав"),
+            tr("Give this layout a name so you can return to it later.", "Дайте разметке имя, чтобы потом к ней вернуться.", "Ба тарҳ ном диҳед, то баъд ба он баргардед.")) {
             val field = input(nameLabel)
             edit(nameLabel,listOf(field)) {
                 val label = field.text.toString().trim().take(90)
@@ -600,7 +644,9 @@ class SettingsActivity : BaseActivity() {
         records.forEach { profile ->
             val id = profile.optString("id")
             val label = profile.optString("name")
-            body.button(label) {
+            body.settingRow(label, tr("Apply, update, rename or delete this layout.",
+                "Примените, обновите, переименуйте или удалите эту разметку.",
+                "Ин тарҳро татбиқ, навсозӣ, номгузорӣ ё ҳазф кунед."), selected = current == id) {
                 val actions = listOf(
                     tr("Apply layout","Применить разметку","Татбиқи тарҳ"),
                     tr("Save current layout into this profile","Сохранить текущую разметку в этот профиль","Сабти тарҳи ҷорӣ ба ин профил"),
@@ -631,7 +677,7 @@ class SettingsActivity : BaseActivity() {
                         }
                     }
                 }
-            }.apply { isSelected = current == id }
+            }
         }
     }
 
@@ -714,18 +760,23 @@ class SettingsActivity : BaseActivity() {
     }
 
     private fun backup(body: LinearLayout) = with(body) {
-        button(tr("Named layout profiles","Именованные профили разметки","Профилҳои номдори тарҳ")) { route("layoutProfiles") }
+        settingRow(tr("Named layout profiles","Именованные профили разметки","Профилҳои номдори тарҳ"),
+            tr("Save several layouts on this phone and switch between them.", "Храните на телефоне несколько разметок и переключайтесь между ними.", "Дар телефон чанд тарҳро нигоҳ доред ва байни онҳо гузаред.")) { route("layoutProfiles") }
         note(tr("JSON up to 16 MiB. Transfer custom icons and fonts separately and reconnect widgets.", "JSON до 16 МБ. Перенесите свои значки и шрифт отдельно и подключите виджеты заново.", "JSON то 16 МБ. Нишонаҳо ва ҳуруфро алоҳида гузаронед ва виҷетҳоро дубора пайваст кунед."))
-        if (recovery.isFile) button(tr("Undo last import", "Вернуть профиль до импорта", "Барқарории профили пеш аз воридот")) {
+        if (recovery.isFile) settingRow(tr("Undo last import", "Вернуть профиль до импорта", "Барқарории профили пеш аз воридот"),
+            tr("Restores the copy saved before the last import.", "Восстанавливает копию, сохранённую перед последним импортом.", "Нусхаи пеш аз воридоти охиринро барқарор мекунад.")) {
             profileTask({ JSONObject(recovery.readText()) }, ::restoreProfile)
         }
-        button(tr("Export profile", "Экспортировать профиль", "Содир кардани профил")) {
+        settingRow(tr("Export profile", "Экспортировать профиль", "Содир кардани профил"),
+            tr("Save settings and layout to a JSON file.", "Сохраните настройки и разметку в файл JSON.", "Танзимот ва тарҳро дар файли JSON сабт кунед.")) {
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/json").putExtra(Intent.EXTRA_TITLE, "TJ-Launcher-profile.json"), 70)
         }
-        button(tr("Import profile", "Импортировать профиль", "Ворид кардани профил")) { startPicker(71, "application/json") }
-        button(tr("Reset home layout", "Сбросить рабочий стол", "Барқарории тарҳи мизи корӣ")) {
+        settingRow(tr("Import profile", "Импортировать профиль", "Ворид кардани профил"),
+            tr("Choose a JSON file to replace the current profile.", "Выберите файл JSON для замены текущего профиля.", "Барои иваз кардани профили ҷорӣ файли JSON интихоб кунед.")) { startPicker(71, "application/json") }
+        settingRow(tr("Reset home layout", "Сбросить рабочий стол", "Барқарории тарҳи мизи корӣ"),
+            tr("Clears pages, shortcuts, folders and widgets. Your apps stay installed.", "Удалит страницы, ярлыки, папки и виджеты. Приложения останутся на телефоне.", "Саҳифаҳо, миёнабурҳо, ҷузвдонҳо ва виҷетҳоро пок мекунад. Барномаҳо дар телефон мемонанд.")) {
             confirm {
                 runCatching { android.appwidget.AppWidgetHost(this@SettingsActivity, 174).deleteHost() }
                 Store.write("home", JSONArray())
@@ -733,7 +784,8 @@ class SettingsActivity : BaseActivity() {
                 render()
             }
         }
-        button(tr("Reset custom icons and labels", "Сбросить пользовательские значки и подписи", "Барқарории нишонаҳо ва номҳо")) {
+        settingRow(tr("Reset custom icons and labels", "Сбросить пользовательские значки и подписи", "Барқарории нишонаҳо ва номҳо"),
+            tr("Restores original app names and icons.", "Возвращает исходные названия и значки приложений.", "Ном ва нишонаҳои аслии барномаҳоро бармегардонад.")) {
             confirm {
                 val updates = Store.settings().keys().asSequence().filter { it.startsWith("icon_") || it.startsWith("label_") }.map { it to null }.toList()
                 Store.change(*updates.toTypedArray(), "iconPack" to null)
@@ -741,10 +793,12 @@ class SettingsActivity : BaseActivity() {
                 render()
             }
         }
-        button(tr("Reset font", "Сбросить шрифт", "Барқарории ҳуруф")) {
+        settingRow(tr("Reset font", "Сбросить шрифт", "Барқарории ҳуруф"),
+            tr("Removes the imported font and restores the default style.", "Удалит импортированный шрифт и вернёт обычное начертание.", "Ҳуруфи воридшударо ҳазф карда, услуби одиро бармегардонад.")) {
             confirm { File(filesDir, "launcher.ttf").delete(); Store.change("customFont" to null, "fontStyle" to null); render() }
         }
-        button(tr("Reset all settings", "Сбросить все настройки", "Барқарории ҳамаи танзимот")) {
+        settingRow(tr("Reset all settings", "Сбросить все настройки", "Барқарории ҳамаи танзимот"),
+            tr("Clears your settings and layout after confirmation.", "После подтверждения удалит ваши настройки и разметку.", "Пас аз тасдиқ танзимот ва тарҳи шуморо ҳазф мекунад.")) {
             confirm {
                 authorize {
                     profileTask({
@@ -754,7 +808,8 @@ class SettingsActivity : BaseActivity() {
                 }
             }
         }
-        button(tr("Restart launcher", "Перезапустить лаунчер", "Оғози дубораи лаунчер")) {
+        settingRow(tr("Restart launcher", "Перезапустить лаунчер", "Оғози дубораи лаунчер"),
+            tr("Reopens the home screen with the current settings.", "Откроет рабочий стол заново с текущими настройками.", "Мизи кориро бо танзимоти ҷорӣ аз нав мекушояд.")) {
             startActivity(Intent(this@SettingsActivity, com.tjlauncher.app.launcher.HomeActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NEW_TASK))
         }
