@@ -17,8 +17,8 @@ class HomeCompactionTest {
         assertEquals(expected % 4, item.getInt("col"))
     }
 
-    @Test fun removalUsesVisualOrderAndOnlyFillsFromTheVacancy() {
-        val old = listOf(item("web", 15, "web_shortcut"), item("first", 2), item("folder", 14, "folder"),
+    @Test fun removalUsesVisualOrderAndSkipsWidgetsWithoutCrossingOldGaps() {
+        val old = listOf(item("web", 15, "web_shortcut"), item("first", 2), item("folder", 10, "folder"),
             item("clock", 4, "widget").put("builtInClock", true).put("width", 4).put("height", 1),
             item("music", 8, "widget").put("width", 2).put("height", 2),
             item("other", 13, page = 1), item("dock", 2, "dock"), item("gone", 3))
@@ -26,7 +26,7 @@ class HomeCompactionTest {
         fillVacatedCells(old, next, 4, 4, true)
         checkPosition(next[1], 2)
         checkPosition(next[2], 3)
-        checkPosition(next[0], 10)
+        checkPosition(next[0], 15)
         checkPosition(next[3], 4)
         checkPosition(next[4], 8)
         checkPosition(next[5], 13)
@@ -45,7 +45,7 @@ class HomeCompactionTest {
     }
 
     @Test fun pageMoveAndSwapDifferOnlyWhenThereIsAVacancy() {
-        val old = listOf(item("from", 5), item("later", 11), item("other", 8, page = 1))
+        val old = listOf(item("from", 5), item("later", 6), item("other", 8, page = 1))
         val moved = copy(old)
         moved[0].put("page", 1)
         fillVacatedCells(old, moved, 4, 4, true)
@@ -56,17 +56,39 @@ class HomeCompactionTest {
         swapped[0].put("page", 1).put("row", 2).put("col", 0)
         swapped[2].put("page", 0).put("row", 1).put("col", 1)
         fillVacatedCells(old, swapped, 4, 4, true)
-        checkPosition(swapped[1], 11)
+        checkPosition(swapped[1], 6)
         checkPosition(swapped[2], 5)
     }
 
-    @Test fun multiRemovalStartsAtFirstRealGapAndKeepsFolderContents() {
+    @Test fun replacingAnIconWithAFolderDoesNotJoinSeparateChains() {
         val old = listOf(item("target", 9), item("gone", 12), item("later", 15, "action"), item("first", 5))
         val next = listOf(item("folder", 9, "folder").put("name", "Apps"), item("later", 15, "action"))
         fillVacatedCells(old, next, 4, 4, true)
-        checkPosition(next[0], 5)
+        checkPosition(next[0], 9)
         assertEquals("Apps", next[0].getString("name"))
-        checkPosition(next[1], 6)
+        checkPosition(next[1], 15)
+    }
+
+    @Test fun removingLoneFifthRowShortcutKeepsAllFourNinthRowFolders() {
+        val folders = (32..35).map { item("folder$it", it, "folder") }
+        val old = folders + item("shortcut", 16)
+        val next = copy(folders)
+        fillVacatedCells(old, next, 9, 4, true)
+        next.forEachIndexed { index, folder -> checkPosition(folder, 32 + index) }
+    }
+
+    @Test fun denseSecondPageShiftsAcrossRowBoundaryUntilSingleEmptyCell() {
+        val old = listOf(2, 3, 4, 5, 6, 8).map { item("icon$it", it, page = 1) }
+        val next = copy(old.filterNot { it.getString("id") == "icon3" })
+        fillVacatedCells(old, next, 4, 4, true)
+        next.zip(listOf(2, 3, 4, 5, 8)).forEach { (icon, at) -> checkPosition(icon, at) }
+    }
+
+    @Test fun simultaneousRemovalsFillEachChainIndependentlyInVisualOrder() {
+        val old = listOf(0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 14).map { item("i$it", it) }
+        val next = copy(old.filterNot { it.getString("id") in setOf("i1", "i2", "i4", "i8") }.reversed())
+        fillVacatedCells(old, next, 4, 4, true)
+        next.zip(listOf(14, 9, 8, 7, 2, 1, 0)).forEach { (icon, at) -> checkPosition(icon, at) }
     }
 
     @Test fun explicitCommandStartsAtZeroAndSkipsAllWidgetCells() {

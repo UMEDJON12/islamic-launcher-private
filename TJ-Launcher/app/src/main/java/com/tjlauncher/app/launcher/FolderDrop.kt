@@ -1,9 +1,11 @@
 package com.tjlauncher.app.launcher
 
 import android.graphics.Color
+import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import com.tjlauncher.app.core.BaseActivity
@@ -47,6 +49,18 @@ internal class FolderGrid(val last: Int, val width: Int, val rowHeight: Int) {
 
     fun position(member: Int, slot: Int) = if (member < slot) member else member + 1
 
+    fun panelHeight(available: Int, header: Int, margin: Int): Int {
+        val padding = minOf(margin, (available - header).coerceAtLeast(0) / 4)
+        return minOf(header + minOf(height, rowHeight * 4), available - 2 * padding).coerceAtLeast(header + 1)
+    }
+
+    // Keep an extra row on each side and allow for the moving insertion slot.
+    fun visibleMembers(offset: Int, viewport: Int): IntRange {
+        val first = maxOf(0, (offset / rowHeight - 1) * 3 - 1)
+        val end = minOf(last, ((offset + viewport - 1) / rowHeight + 2) * 3)
+        return first until end
+    }
+
     fun scrollDirection(y: Int, viewport: Int, offset: Int, edgeSize: Int): Int {
         val edge = minOf(edgeSize, viewport / 3)
         return when {
@@ -78,6 +92,8 @@ internal class FolderDropPanel(
     private val inset = activity.dp(6)
     private val edge = activity.dp(60)
     private var index = -1
+    private var visibleMembers = IntRange.EMPTY
+    private var reachedPanel = false
     private var x = 0
     private var y = 0
     private var scrolling = 0
@@ -101,16 +117,20 @@ internal class FolderDropPanel(
     fun show(screenX: Int, screenY: Int) = with(activity) {
         x = screenX
         y = screenY
-        host.getLocationOnScreen(origin)
+        // The desktop host already applies insets. The edge-to-edge folder dialog
+        // applies them only to its content, so account for the bars exactly once.
+        val bars = if (Build.VERSION.SDK_INT >= 30) host.rootWindowInsets?.getInsets(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()) else null
+        val safeTop = maxOf(host.paddingTop, bars?.top ?: 0)
+        val safeBottom = maxOf(host.paddingBottom, bars?.bottom ?: 0)
         val innerWidth = host.width - host.paddingLeft - host.paddingRight
-        val innerHeight = host.height - host.paddingTop - host.paddingBottom
+        val innerHeight = host.height - safeTop - safeBottom
         // Leave a route back to the desktop at either side even on short screens.
         val width = minOf(dp(440), innerWidth - 2 * dp(44)).coerceAtLeast(3)
         grid = FolderGrid(drop.remaining.size, width, rowHeight)
-        val height = minOf(header + minOf(grid.height, rowHeight * 4), innerHeight - dp(24)).coerceAtLeast(header + 1)
+        val height = grid.panelHeight(innerHeight, header, edge + dp(12))
         val left = (innerWidth - width) / 2
-        val top = (y - origin[1] - host.paddingTop - (height + header) / 2)
-            .coerceIn(0, maxOf(0, innerHeight - height))
+        val top = safeTop - host.paddingTop + (innerHeight - height) / 2
         panel.background = card(0xf51b1c20.toInt(), 24)
         panel.elevation = dp(12).toFloat()
         panel.clipToOutline = true
@@ -134,15 +154,17 @@ internal class FolderDropPanel(
         panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             if (index < 0 && viewport.height > 0) {
                 viewport.getLocationOnScreen(origin)
+                val dy = y - origin[1]
+                reachedPanel = inVerticalRange(dy)
                 if (drop.current >= 0) {
-                    val offset = grid.top(drop.current) + rowHeight / 2 - (y - origin[1])
+                    val offset = grid.top(drop.current) + rowHeight / 2 - dy.coerceIn(0, viewport.height - 1)
                     viewport.scrollTo(0, offset.coerceIn(0, maxOf(0, grid.height - viewport.height)))
                 }
                 select(announce = false)
                 val title = drop.title
                 speak(tr("Opened folder “$title”", "Открыта папка «$title»", "Ҷузвдони «$title» кушода шуд") +
                     ". " + label(index))
-                updateScroll()
+                if (reachedPanel) updateScroll()
             }
         }
     }
@@ -150,15 +172,20 @@ internal class FolderDropPanel(
     private fun select(announce: Boolean = true) {
         val localY = (y - origin[1]).coerceIn(0, viewport.height - 1)
         val next = grid.slot(x - origin[0], viewport.scrollY + localY)
-        if (next == index) return
-        index = next
-        slot.translationX = (grid.left(index) + inset).toFloat()
-        slot.translationY = (grid.top(index) + inset).toFloat()
+        val changed = next != index
+        if (changed) {
+            index = next
+            slot.translationX = (grid.left(index) + inset).toFloat()
+            slot.translationY = (grid.top(index) + inset).toFloat()
+        }
+        updateTiles(changed)
+        if (changed && announce) speak(label(index))
+    }
 
-        // Keep one spare row on either side. Icons moving across the gap keep their views.
-        val first = maxOf(0, (viewport.scrollY / rowHeight - 1) * 3 - 1)
-        val end = minOf(grid.last, ((viewport.scrollY + viewport.height) / rowHeight + 2) * 3)
-        val visible = first until end
+    private fun updateTiles(slotChanged: Boolean) {
+        val visible = grid.visibleMembers(viewport.scrollY, viewport.height)
+        if (!slotChanged && visible == visibleMembers) return
+        visibleMembers = visible
         val iterator = tiles.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
@@ -178,12 +205,11 @@ internal class FolderDropPanel(
                 tile.translationY = top
                 viewport.addView(tile, FrameLayout.LayoutParams(grid.cellWidth, rowHeight))
                 tiles[member] = tile
-            } else if (view.translationX != left || view.translationY != top) {
+            } else if (slotChanged && (view.translationX != left || view.translationY != top)) {
                 view.animate().cancel()
                 view.animate().translationX(left).translationY(top).setDuration(115L).start()
             }
         }
-        if (announce) speak(label(index))
     }
 
     private fun direction() = grid.scrollDirection(y - origin[1], viewport.height, viewport.scrollY, edge)
@@ -202,6 +228,8 @@ internal class FolderDropPanel(
         if (next != 0) viewport.postDelayed(scroll, 160L)
     }
 
+    private fun inVerticalRange(dy: Int) = dy in (-header - edge)..(viewport.height + edge)
+
     fun move(screenX: Int, screenY: Int) {
         x = screenX
         y = screenY
@@ -210,7 +238,10 @@ internal class FolderDropPanel(
         val dx = x - origin[0]
         val dy = y - origin[1]
         val side = activity.dp(32)
-        if (dx !in -side..(viewport.width + side) || dy !in (-header - edge)..(viewport.height + edge)) {
+        // A folder near the top or bottom can open away from the finger.
+        // Allow the approach before interpreting vertical distance as an exit.
+        val inRange = inVerticalRange(dy)
+        if (dx !in -side..(viewport.width + side) || (reachedPanel && !inRange)) {
             outside()
             return
         }
@@ -218,8 +249,11 @@ internal class FolderDropPanel(
             panel.removeCallbacks(exit)
             leaving = false
         }
-        select()
-        updateScroll()
+        if (inRange) {
+            reachedPanel = true
+            select()
+            updateScroll()
+        }
     }
 
     private fun outside() {

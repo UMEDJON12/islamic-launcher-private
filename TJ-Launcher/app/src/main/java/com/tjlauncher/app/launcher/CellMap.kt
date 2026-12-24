@@ -63,6 +63,22 @@ internal class CellMap(val items: List<JSONObject>, requestedRows: Int, val colu
         }
     }
 
+    /** A pre-existing gap ends the chain. Multiple removals in one chain leave
+     * multiple destinations, in visual order, even across widget spans. */
+    fun fillChains(vacated: Set<Int>) {
+        val gaps = ArrayDeque<Int>()
+        for (index in 0 until rows * columns) {
+            val item = occupied[index]
+            if (item == null) {
+                if (index in vacated) gaps.addLast(index) else gaps.clear()
+            } else if (item.optString("kind") != "widget" && gaps.isNotEmpty()) {
+                val destination = gaps.removeFirst()
+                item.put("row", destination / columns).put("col", destination % columns)
+                gaps.addLast(index)
+            }
+        }
+    }
+
     fun pin() {
         for (item in items) cell(item)?.let { item.put("row",it.row).put("col",it.col) }
     }
@@ -85,9 +101,9 @@ internal fun fillVacatedCells(
         if (!enabled) continue
         val grid = CellMap(remaining, old.rows, columns)
         // A swap or a new folder may have taken the departed icon's place.
-        val start = departed.mapNotNull(old::cell).filter { grid.at(it) == null }
-            .minOfOrNull { it.row * columns + it.col } ?: continue
-        grid.compact(start)
+        val vacated = departed.mapNotNull(old::cell).filter { grid.at(it) == null }
+            .mapTo(mutableSetOf()) { it.row * columns + it.col }
+        if (vacated.isNotEmpty()) grid.fillChains(vacated)
     }
 }
 

@@ -17,6 +17,56 @@ class FolderGridTest {
         }
     }
 
+    @Test fun panelLeavesRoomForTheEdgeZoneAboveNavigation() {
+        val grid = FolderGrid(32, 360, 100)
+        assertEquals(456, grid.panelHeight(800, 56, 72))
+        assertEquals(416, grid.panelHeight(560, 56, 72))
+        assertEquals(156, FolderGrid(2, 360, 100).panelHeight(800, 56, 72))
+        for (available in listOf(320, 360, 480, 560, 800)) {
+            val height = grid.panelHeight(available, 56, 72)
+            assertTrue((available - height) / 2 >= 60)
+            assertTrue(height > 56)
+        }
+    }
+
+    @Test fun visibleRowsAdvanceEvenWhenTheSlotDoesNotChange() {
+        val grid = FolderGrid(32, 360, 100)
+        val before = grid.visibleMembers(0, 400)
+        val after = grid.visibleMembers(1, 400)
+        assertEquals(grid.slot(180, 360), grid.slot(180, 361))
+        assertFalse(15 in before)
+        assertTrue(15 in after)
+    }
+
+    @Test fun bothEdgesReachEveryRowWithPartialViewportsAndPartialLastRows() {
+        for (count in listOf(25, 26, 27, 30, 31, 32, 91)) {
+            val grid = FolderGrid(count, 360, 103)
+            val viewport = 351
+            val maxOffset = grid.height - viewport
+            var offset = 0
+            for (direction in listOf(1, -1)) {
+                val y = if (direction > 0) viewport - 25 else 25
+                val x = if (direction > 0) 300 else 50
+                val visited = mutableSetOf<Int>()
+                repeat(maxOffset / 13 + 2) {
+                    val step = grid.scrollDirection(y, viewport, offset, 60)
+                    assertTrue(step == direction || step == 0)
+                    offset = (offset + 13 * step).coerceIn(0, maxOffset)
+                    val slot = grid.slot(x, y + offset)
+                    visited.add(slot / 3)
+                    val visible = grid.visibleMembers(offset, viewport)
+                    for (member in 0 until count) {
+                        val top = grid.top(grid.position(member, slot))
+                        if (top < offset + viewport && top + grid.rowHeight > offset) assertTrue(member in visible)
+                    }
+                }
+                assertEquals(if (direction > 0) count else 0, grid.slot(x, offset + y))
+                assertEquals(0, grid.scrollDirection(y, viewport, offset, 60))
+                assertTrue(visited.size >= count / 3 - 2)
+            }
+        }
+    }
+
     @Test fun stationaryFingerScrollsToLastSlotAndBack() {
         val grid = FolderGrid(32, 360, 100)
         val height = 400
