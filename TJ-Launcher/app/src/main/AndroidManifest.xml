@@ -36,6 +36,7 @@
         </service>
         <activity android:name=".launcher.HomeActivity" android:exported="true" android:launchMode="singleTask" android:taskAffinity="com.tjlauncher.app.home"
             android:stateNotNeeded="true" android:configChanges="keyboard|keyboardHidden|navigation"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustNothing"
             android:theme="@style/HomeTheme">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -14,7 +14,6 @@ import android.os.*
 import android.provider.Settings
 import android.view.*
 import android.view.accessibility.AccessibilityManager
-import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.*
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -357,6 +356,7 @@ class HomeActivity : BaseActivity() {
         val closeDrawer = restoreFolder == null && folderDialog == null && lastApp != null && applications && Store.bool("drawerClose", false)
         val returning = lastApp != null
         if (closeDrawer) showHome(announce = false)
+        else if (!applications) resetHomeInput()
         lastApp = null
         val revision = Store.runtime.getLong("iconRevision", 0)
         val pack = Store.text("iconPack")
@@ -498,7 +498,10 @@ class HomeActivity : BaseActivity() {
         if ((leftHome || lastApp != null) && !homePressed) return
         if (homePressed && (leftHome || lastApp != null)) {
             appOrigin = homeOrigin
-            if (!applications && folderDialog == null && choosing == null && pickerDialog == null) return
+            if (!applications && folderDialog == null && choosing == null && pickerDialog == null) {
+                resetHomeInput()
+                return
+            }
         }
         if (folderDialog != null || restoreFolder != null || pickerDialog != null || choosing != null) {
             restoreFolder = null
@@ -534,6 +537,10 @@ class HomeActivity : BaseActivity() {
             return
         }
         refreshRunning = true
+        // Imported shortcuts have synthetic keys. Only prune an import that previously
+        // resolved to an installed app, never an unresolved entry from a restored profile.
+        val imports = importedTargets.keys.filter { it.startsWith("import:") }
+            .mapNotNull { key -> importedApp(key)?.let { key to it.key } }
         val affected = changedPackages.toSet()
         changedPackages.clear()
         val started = SystemClock.elapsedRealtime()
@@ -551,7 +558,9 @@ class HomeActivity : BaseActivity() {
                 }.map {
                     App("${users.getSerialNumberForUser(it.user)}:${it.componentName.flattenToShortString()}", it.label.toString(), it)
                 }.distinctBy { it.key }
-                val removed = if (list.isEmpty()) emptySet() else findRemovedKeys(candidates, list, profiles, successful)
+                val missing = if (list.isEmpty()) emptySet() else
+                    findRemovedKeys(candidates + imports.map { it.second }, list, profiles, successful)
+                val removed = missing + imports.filter { it.second in missing }.map { it.first }
                 val order = java.text.Collator.getInstance(language())
                 val packs = listOf("org.adw.launcher.THEMES", "com.novalauncher.THEME").flatMap { action ->
                     @Suppress("DEPRECATION")
@@ -651,7 +660,7 @@ class HomeActivity : BaseActivity() {
         val groupsChanged = nextGroups != groups
         if (!homeChanged && !groupsChanged) return
         val changes = buildList {
-            if (homeChanged) add("home" to next.jsonArray())
+            if (homeChanged) add("home" to homeJson(next))
             if (groupsChanged) add("tabs" to nextGroups.jsonArray())
         }
         Store.writeSections(*changes.toTypedArray())
@@ -858,8 +867,13 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun itemRows() = Store.array("home").objects()
+    private fun homeJson(rows: List<JSONObject>): JSONArray {
+        fillVacatedCells(layoutCache, rows, homeRows(), homeColumns(), Store.bool("fillEmptyCells", true))
+        return rows.jsonArray()
+    }
+
     private fun saveItems(rows: List<JSONObject>) {
-        Store.write("home", rows.jsonArray())
+        Store.write("home", homeJson(rows))
         applyLayout(rows)
     }
     private fun applyLayout(rows: List<JSONObject>) {
@@ -1629,18 +1643,13 @@ class HomeActivity : BaseActivity() {
             isFocusable = true
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
             lockCells[this] = true
-            contentDescription = tr("Empty space", "Пустое место", "Ҷойи холӣ")
-            accessibilityDelegate = object : View.AccessibilityDelegate() {
-                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
-                    super.onInitializeAccessibilityNodeInfo(host, info)
-                    info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
-                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK,
-                        tr("turn off the screen", "выключить экран", "хомӯш кардани экран")))
-                }
-            }
+            contentDescription = tr("Empty space. Double-tap to turn off the screen",
+                "Пустое место. Нажмите дважды, чтобы выключить экран",
+                "Ҷойи холӣ. Барои хомӯш кардани экран ду бор ламс кунед")
             setOnClickListener { performLauncherAction("lock") }
         }
-        override fun onTouchEvent(event: MotionEvent) = taps.onTouchEvent(event)
+        override fun onTouchEvent(event: MotionEvent) =
+            if (screenReaderActive()) super.onTouchEvent(event) else taps.onTouchEvent(event)
     }
 
     private fun renderDock(parent: LinearLayout) {
@@ -1842,6 +1851,8 @@ class HomeActivity : BaseActivity() {
             drawerOrigin = null
         }
         applications = true
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        launcherMount?.requestApplyInsets()
         homeLayer?.apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -2133,7 +2144,7 @@ class HomeActivity : BaseActivity() {
             // Page and pending widget actions are stored separately. Never parcel RemoteViews or pager children.
             view.isSaveFromParentEnabled = false
             view.setOnDragListener { _, event -> handleDrawerDrag(view, event) }
-            safeContent(view)
+            safeContent(view) { applications }
         }
         mount.addView(content, if (content === homeLayer) 0 else -1, FrameLayout.LayoutParams(-1, -1))
     }
@@ -2176,8 +2187,13 @@ class HomeActivity : BaseActivity() {
             speakDrag(tr("Already in this folder", "Уже в этой папке", "Аллакай дар ин ҷузвдон аст"))
             return
         }
-        folderPanel = FolderDropPanel(this, host, drop, { drop.label(this, it, ::appName) }, ::speakDrag)
-            .also { it.show(dragX, dragY) }
+        folderPanel = FolderDropPanel(this, host, drop, tileHeight() + dp(18),
+            icon = { tile(it, member = drop.target, preview = true) },
+            label = { drop.label(this, it, ::appName) }, speak = ::speakDrag,
+            leave = {
+                closeDropFolder()
+                if (source === activeDrawerDrag && !applications) trackDropTarget(source)
+            }).also { it.show(dragX, dragY) }
     }
 
     private fun chooseFolderPosition(source: DrawerDrag, folder: JSONObject, drawer: Boolean = false) {
@@ -2223,10 +2239,10 @@ class HomeActivity : BaseActivity() {
             preserveMemberTargets(folder, keys)
         }
         folder.put("members", JSONArray(keys))
-        if (groups == null) Store.write("home", rows.jsonArray())
+        if (groups == null) Store.write("home", homeJson(rows))
         else {
             if (drop.target.drawer && drop.reorder) Store.write("tabs", groups.jsonArray())
-            else Store.writeSections("home" to rows.jsonArray(), "tabs" to groups.jsonArray())
+            else Store.writeSections("home" to homeJson(rows), "tabs" to groups.jsonArray())
             drawerRefresh?.invoke()
         }
         if (choosing != null) finishChoosing(completed = true)
@@ -2280,10 +2296,6 @@ class HomeActivity : BaseActivity() {
                 // Defer the view swap until Android has dispatched STARTED to the stable host.
                 mount.post {
                     if (source === activeDrawerDrag && contentDrag && applications && !isDestroyed) {
-                        root?.windowToken?.let { token ->
-                            getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-                                ?.hideSoftInputFromWindow(token, 0)
-                        }
                         showHome(announce = false)
                     }
                 }
@@ -2299,21 +2311,20 @@ class HomeActivity : BaseActivity() {
                     if (locked()) return false
                 }
                 folderPanel?.let { panel ->
-                    if (panel.move(dragX, dragY)) {
-                        if (!release) return true
-                        val index = panel.position()
-                        closeDropFolder()
-                        return commitFolderDrop(source, panel.drop, index)
-                    }
+                    panel.move(dragX, dragY)
+                    if (!release) return true
+                    val index = panel.position()
                     closeDropFolder()
+                    if (index != null) return commitFolderDrop(source, panel.drop, index)
                 }
                 if (applications) return !release
                 if (release) return place(source, zoneAt(dragX, dragY) ?: return false)
                 trackDropTarget(source)
             }
             DragEvent.ACTION_DRAG_EXITED -> {
-                // EXITED has no coordinates. Preserve a pending side turn until re-entry or END.
-                closeDropFolder()
+                // EXITED has no coordinates. Do not mistake a brief excursion for a desktop target.
+                cancelHover()
+                folderPanel?.pause()
                 spokenTarget = null
             }
             DragEvent.ACTION_DRAG_ENDED -> {
@@ -2433,11 +2444,11 @@ class HomeActivity : BaseActivity() {
             if (member?.drawer == true) {
                 val groups = tabs().toMutableList()
                 if (!member.detach(groups, key)) return
-                Store.writeSections("home" to rows.jsonArray(), "tabs" to groups.jsonArray())
+                Store.writeSections("home" to homeJson(rows), "tabs" to groups.jsonArray())
                 drawerRefresh?.invoke()
             } else {
                 if (member != null && !member.detach(rows, key)) return
-                Store.write("home", rows.jsonArray())
+                Store.write("home", homeJson(rows))
             }
             committed = true
             if (choosing == null) applyLayout(rows) else finishChoosing(completed = true)
@@ -2574,20 +2585,22 @@ class HomeActivity : BaseActivity() {
         if (opening) announceNavigation(tr("App drawer", "Меню приложений", "Рӯйхати барномаҳо"))
     }
 
-    private fun tile(key: String, item: JSONObject? = null, member: FolderMember? = null): View {
+    private fun tile(key: String, item: JSONObject? = null, member: FolderMember? = null,
+        preview: Boolean = false): View {
         val label = appName(key)
         val web = key.startsWith("web:") && importedTargets.containsKey(key)
         val view = TileColumn().apply {
             gravity = Gravity.CENTER
-            isFocusable = true
-            isClickable = true
+            isFocusable = !preview
             tag = key
             identity = item?.optString("id")?.takeIf { it.isNotBlank() } ?: "app:$key"
             contentDescription = if (web) label + ", " + tr("Web shortcut", "Веб-ярлык", "Миёнбури веб") else label
             setPadding(dp(2), dp(4), dp(2), dp(2))
-            background = ripple()
-            setOnClickListener { targetApp(key) }
-            setOnLongClickListener { appMenu(key, item, member); true }
+            if (!preview) {
+                background = ripple()
+                setOnClickListener { targetApp(key) }
+                setOnLongClickListener { appMenu(key, item, member); true }
+            }
         }
         val app = importedApp(key) ?: appIndex[key]
         val image = ImageView(this).apply {
@@ -2617,7 +2630,7 @@ class HomeActivity : BaseActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             typeface = labelTypeface()
-            setTextColor(labelColor)
+            setTextColor(if (member != null) Color.WHITE else labelColor)
             if (Store.bool("labelShadow", true)) setShadowLayer(2f, 0f, 1f, 0xaa000000.toInt())
         })
         if (key.startsWith("action:")) {
@@ -2626,6 +2639,7 @@ class HomeActivity : BaseActivity() {
         }
         else if (dynamic == null) loadInto(image, key, frame)
         if (dynamic != null || key.startsWith("action:")) shapeIcon(frame,true)
+        if (preview) return view
         view.refreshShape = { shapeIcon(frame,frame.tag == true) }
         view.refreshLabel = {
             val name = appName(key)
@@ -2854,6 +2868,17 @@ class HomeActivity : BaseActivity() {
         }
     }
 
+    private fun compactPage() {
+        if (locked() || page !in 0 until pages) return
+        val rows = itemRows()
+        CellMap(rows.filter { location(it, page, false) }, homeRows(), homeColumns()).compact()
+        saveItems(rows)
+        handler.post {
+            feedback(tr("Icons on this page have been compacted", "Значки на странице упорядочены",
+                "Нишонаҳои саҳифа мураттаб шуданд"))
+        }
+    }
+
     private fun homeMenu() {
         val actions = mutableListOf(
             tr("Launcher settings", "Настройки лаунчера", "Танзимоти лаунчер") to { settings() },
@@ -2865,6 +2890,8 @@ class HomeActivity : BaseActivity() {
         if (page >= 0 && !locked()) {
             actions += tr("Add to home", "Добавить на рабочий стол", "Илова ба мизи корӣ") to { addToHome() }
             actions += tr("Add to dock", "Добавить в док-бар", "Илова ба лавҳаи поён") to { chooseApp { addItem(it, true) } }
+            actions += tr("Compact icons on this page", "Упорядочить значки на странице",
+                "Мураттаб кардани нишонаҳои саҳифа") to { compactPage() }
             actions += tr("Add a page", "Добавить страницу", "Иловаи саҳифа") to {
                 if (pages < 20) { page = pages; pages++; Store.change("pages" to pages); render() }
             }
@@ -2993,7 +3020,10 @@ class HomeActivity : BaseActivity() {
                 preserveMemberTargets(folder, initial)
                 val rows = itemRows()
                 val anchor = rows.firstOrNull { it.optString("id") in sources }
-                for (coordinate in listOf("row", "col")) folder.put(coordinate, anchor?.opt(coordinate))
+                if (anchor != null) {
+                    val grid = CellMap(rows.filter { location(it, targetPage, false) }, homeRows(), homeColumns())
+                    grid.cell(anchor)?.let { folder.put("row", it.row).put("col", it.col) }
+                }
                 saveItems(rows.filterNot { it.optString("id") in sources } + folder)
                 if (initial.isEmpty()) editMembers(folder) { saveGroup(it, false) }
                 else feedback(tr("Folder $name created","Создана папка «$name»","Ҷузвдони «$name» сохта шуд") + ", " + pageLabel(targetPage))
@@ -3141,7 +3171,6 @@ class HomeActivity : BaseActivity() {
             items.forEach { key ->
                 val icon = tile(key, member = FolderMember(folder.getString("id"), drawer)).apply {
                     minimumHeight = tileHeight() + dp(18)
-                    ((this as? LinearLayout)?.getChildAt(1) as? TextView)?.setTextColor(Color.WHITE)
                     setOnClickListener {
                         folderKey = key
                         targetApp(key)
@@ -4315,9 +4344,9 @@ class HomeActivity : BaseActivity() {
                 if (service?.performGlobalAction(value) != true) settings("permissions")
             }
             "lock" -> {
-                val admin = getSystemService(DevicePolicyManager::class.java)
                 if (Build.VERSION.SDK_INT >= 28 &&
                     LauncherAccessibility.connected?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true) return
+                val admin = getSystemService(DevicePolicyManager::class.java)
                 if (admin.isAdminActive(ComponentName(this, LockAdmin::class.java))) admin.lockNow()
                 else settings("permissions")
             }
@@ -4342,9 +4371,20 @@ class HomeActivity : BaseActivity() {
         drawerBackdrop = null
     }
 
+    private fun resetHomeInput() {
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        drawerSearch?.clearFocus()
+        launcherMount?.requestApplyInsets()
+        window.decorView.windowToken?.let { token ->
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
+        }
+    }
+
     private fun showHome(announce: Boolean = true) {
         val wasOpen = applications
         applications = false
+        resetHomeInput()
         closingDrawer = false
         drawerDragging = false
         if (wasOpen) {

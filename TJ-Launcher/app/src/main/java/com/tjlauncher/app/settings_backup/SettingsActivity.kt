@@ -379,6 +379,8 @@ class SettingsActivity : BaseActivity() {
         setting(tr("Turn off the screen by double-tapping empty space",
             "Выключать экран двойным нажатием по пустому месту",
             "Бо ду бор ламс кардани ҷойи холӣ экранро хомӯш кардан"), "doubleTapEmptyLock", false)
+        setting(tr("Fill empty cells", "Заполнять пустые ячейки", "Пур кардани хонаҳои холӣ"),
+            "fillEmptyCells", true)
         setting(tr("Lock layout", "Заблокировать разметку", "Қулфи тарҳ"), "homeLocked")
         setting(tr("Add newly installed apps to home", "Добавлять значки новых приложений на рабочий стол",
             "Иловаи барномаҳои нав ба мизи корӣ"), "autoAddApps")

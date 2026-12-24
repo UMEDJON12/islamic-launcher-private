@@ -130,7 +130,7 @@ object Store {
 
     private val profiles = setOf("home", "tabs", "layoutProfiles")
     private val layoutKeys = setOf(
-        "pages","defaultPage","homeColumns","homeRows","margin","homeLocked","keepPage","rotate","wallpaper","wallpaperScroll","wallpaperShade",
+        "pages","defaultPage","homeColumns","homeRows","margin","homeLocked","fillEmptyCells","keepPage","rotate","wallpaper","wallpaperScroll","wallpaperShade",
         "darkBars","immersion","effect","animation","pageSpeed","launchAnimation","fullWidgets","clockScale","readerPlacement","doubleTapEmptyLock","folderTitles","folderCorner",
         "homeSearch","screenSearchBar",
         "widgetActionsButton","widgetResizeMode","dockColumns","dock","dockLabels","dockRows","dockPages","dockHeight","dockCorner","dockOpacity","dockColor","dockShadow","dockIndicator","dockSearch","dockDrawer",

@@ -99,7 +99,7 @@ open class BaseActivity : FragmentActivity() {
         }
     }
 
-    fun safeContent(view: View) {
+    fun safeContent(view: View, includeIme: () -> Boolean = { true }) {
         Diagnostics.event("Render", javaClass.simpleName)
         // Target 35 enforces edge-to-edge. Paint only the three-button bar's
         // tappable strip (including side navigation in landscape), not the IME.
@@ -126,11 +126,12 @@ open class BaseActivity : FragmentActivity() {
             @Suppress("DEPRECATION")
             if (Build.VERSION.SDK_INT >= 30) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                val keyboard = insets.getInsets(WindowInsets.Type.ime())
+                val keyboard = if (includeIme()) insets.getInsets(WindowInsets.Type.ime()).bottom else 0
                 (target.getTag(R.id.navigation_backdrop_refresh) as? Runnable)?.run()
-                target.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
+                target.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard))
             } else target.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
-                insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+                insets.systemWindowInsetRight, if (includeIme()) insets.systemWindowInsetBottom
+                else minOf(insets.systemWindowInsetBottom, insets.stableInsetBottom))
             insets
         }
         setContentView(view)

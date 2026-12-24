@@ -3,7 +3,7 @@ package com.tjlauncher.app.launcher
 import com.tjlauncher.app.core.PocoLayout
 import org.json.JSONObject
 
-/** Freeze the implicit positions too before moving a tile. This keeps its old gap open. */
+/** Snapshot of one page, including implicit positions and every cell covered by widgets. */
 internal class CellMap(val items: List<JSONObject>, requestedRows: Int, val columns: Int) {
     val rows: Int
     private val cells: Map<String, PocoLayout.Cell>
@@ -50,8 +50,44 @@ internal class CellMap(val items: List<JSONObject>, requestedRows: Int, val colu
         }
     }
 
+    /** Read from the snapshot even as we update the stored coordinates. */
+    fun compact(start: Int = 0) {
+        pin()
+        var destination = start
+        for (index in start until rows * columns) {
+            val item = occupied[index] ?: continue
+            if (item.optString("kind") == "widget") continue
+            while (occupied[destination]?.optString("kind") == "widget") destination++
+            item.put("row", destination / columns).put("col", destination % columns)
+            destination++
+        }
+    }
+
     fun pin() {
         for (item in items) cell(item)?.let { item.put("row",it.row).put("col",it.col) }
+    }
+}
+
+/** Called only for incremental edits, never for profile restores or page renumbering. */
+internal fun fillVacatedCells(
+    before: List<JSONObject>, after: List<JSONObject>, rows: Int, columns: Int, enabled: Boolean
+) {
+    val current = after.filter { it.optString("kind") != "dock" }.associateBy { it.optString("id") }
+    val removed = before.filter { item ->
+        item.optString("kind") != "widget" && item.optString("kind") != "dock" &&
+            current[item.optString("id")]?.optInt("page") != item.optInt("page")
+    }
+    for ((page, departed) in removed.groupBy { it.optInt("page") }) {
+        val old = CellMap(before.filter { it.optInt("page") == page && it.optString("kind") != "dock" }, rows, columns)
+        val remaining = current.values.filter { it.optInt("page") == page }
+        // Freeze implicit positions before resolving the shorter list, even when filling is off.
+        for (item in remaining) old.cell(item)?.let { item.put("row", it.row).put("col", it.col) }
+        if (!enabled) continue
+        val grid = CellMap(remaining, old.rows, columns)
+        // A swap or a new folder may have taken the departed icon's place.
+        val start = departed.mapNotNull(old::cell).filter { grid.at(it) == null }
+            .minOfOrNull { it.row * columns + it.col } ?: continue
+        grid.compact(start)
     }
 }
 

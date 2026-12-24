@@ -85,6 +85,9 @@ internal fun Context.explanation(key: String): String = when (key) {
     "doubleTapEmptyLock" -> tr("Double-tap an empty cell to lock the phone. Screen readers can focus these cells.",
         "Двойное нажатие на свободную ячейку блокирует телефон. Скринридер сможет выбирать пустые ячейки.",
         "Ду ламс ба хонаи холӣ телефонро қулф мекунад. Экранхон метавонад хонаҳои холиро интихоб кунад.")
+    "fillEmptyCells" -> tr("When a shortcut leaves this page, the icons and folders after it move up to fill the gap. Widgets stay in place.",
+        "Если убрать ярлык со страницы, следующие значки и папки займут свободные ячейки. Виджеты останутся на месте.",
+        "Агар миёнабурро аз саҳифа бардоред, нишонаҳо ва ҷузвдонҳои баъдӣ хонаҳои холиро пур мекунанд. Виҷетҳо дар ҷойи худ мемонанд.")
     "homeLocked" -> tr("Prevents accidental moves, additions and removals on the home screen.",
         "Защищает рабочий стол от случайного перемещения, добавления и удаления элементов.",
         "Мизи кориро аз кӯчондан, илова ва ҳазфи тасодуфии унсурҳо ҳифз мекунад.")
