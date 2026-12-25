@@ -1,11 +1,14 @@
 package com.tjlauncher.app.launcher
 
+import android.app.PendingIntent
 import android.content.Context
 import com.tjlauncher.app.core.tr
 
 internal enum class BadgeKind { MISSED_CALL, MESSAGE, GENERAL }
 
-internal data class Badge(val counts: Map<BadgeKind, Int>, val messages: List<String>) {
+internal data class NotificationPreview(val text: String, val contentIntent: PendingIntent?)
+
+internal data class Badge(val counts: Map<BadgeKind, Int>, val messages: List<NotificationPreview>) {
     val count: Int get() = counts.values.fold(0L) { sum, next -> sum + next }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     val kind: BadgeKind get() = counts.keys.minByOrNull(BadgeKind::ordinal) ?: BadgeKind.GENERAL
 }

@@ -4,7 +4,7 @@ import com.tjlauncher.app.core.PocoLayout
 import org.json.JSONObject
 
 /** Snapshot of one page, including implicit positions and every cell covered by widgets. */
-internal class CellMap(val items: List<JSONObject>, requestedRows: Int, val columns: Int) {
+internal class CellMap(val items: List<JSONObject>, private val requestedRows: Int, val columns: Int) {
     val rows: Int
     private val cells: Map<String, PocoLayout.Cell>
     private val occupied = mutableMapOf<Int,JSONObject>()
@@ -27,6 +27,30 @@ internal class CellMap(val items: List<JSONObject>, requestedRows: Int, val colu
 
     fun at(cell: PocoLayout.Cell) = occupied[cell.row * columns + cell.col]
     fun cell(item: JSONObject) = cells[item.optString("id")]
+
+    /** Move one visible slot in reading order, keeping implicit neighbours in place. */
+    fun shift(item: JSONObject, direction: Int): PocoLayout.Cell? {
+        require(direction == -1 || direction == 1)
+        val from = cell(item) ?: return null
+        val moving = at(from) ?: return null
+        if (moving.optString("kind") == "widget") return null
+        // Only the scrollable home grid displays overflow rows after a resize.
+        val visibleRows = if (moving.optString("kind") == "dock") requestedRows else rows
+        var index = from.row * columns + from.col + direction
+        while (index in 0 until visibleRows * columns) {
+            val to = PocoLayout.Cell(index / columns, index % columns)
+            val target = at(to)
+            if (target?.optString("kind") != "widget") {
+                pin()
+                target?.put("row", from.row)?.put("col", from.col)
+                moving.put("row", to.row).put("col", to.col)
+                return to
+            }
+            index += direction
+        }
+        return null
+    }
+
     fun vacancy(): PocoLayout.Cell? {
         val index = (0 until rows * columns).firstOrNull { it !in occupied } ?: return null
         return PocoLayout.Cell(index / columns,index % columns)

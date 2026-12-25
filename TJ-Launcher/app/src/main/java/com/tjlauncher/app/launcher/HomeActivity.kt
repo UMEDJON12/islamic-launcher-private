@@ -872,8 +872,8 @@ class HomeActivity : BaseActivity() {
         return rows.jsonArray()
     }
 
-    private fun saveItems(rows: List<JSONObject>) {
-        Store.write("home", homeJson(rows))
+    private fun saveItems(rows: List<JSONObject>, fillVacancies: Boolean = true) {
+        Store.write("home", if (fillVacancies) homeJson(rows) else rows.jsonArray())
         applyLayout(rows)
     }
     private fun applyLayout(rows: List<JSONObject>) {
@@ -987,6 +987,21 @@ class HomeActivity : BaseActivity() {
             fontStamp = stamp
         }
         return userFont
+    }
+
+    private fun openNotification(key: String, contentIntent: PendingIntent?) {
+        if (contentIntent == null) return targetApp(key)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                val options = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                contentIntent.send(options.toBundle())
+            } else {
+                contentIntent.send()
+            }
+        } catch (_: PendingIntent.CanceledException) {
+            targetApp(key)
+        }
     }
 
     private fun targetApp(key: String) {
@@ -1649,7 +1664,7 @@ class HomeActivity : BaseActivity() {
             setOnClickListener { performLauncherAction("lock") }
         }
         override fun onTouchEvent(event: MotionEvent) =
-            if (screenReaderActive()) super.onTouchEvent(event) else taps.onTouchEvent(event)
+            if (a11y.isTouchExplorationEnabled) super.onTouchEvent(event) else taps.onTouchEvent(event)
     }
 
     private fun renderDock(parent: LinearLayout) {
@@ -3558,7 +3573,11 @@ class HomeActivity : BaseActivity() {
             }
             LauncherNotifications.badges[name to user]?.takeIf { Store.bool("badges") && !Store.bool("lock_${app.key}") && it.messages.isNotEmpty() }?.let { badge ->
                 choices += tr("Notification previews", "Предпросмотр уведомлений", "Пешнамоиши огоҳиҳо") to {
-                    AlertDialog.Builder(this).setTitle(appName(key)).setItems(badge.messages.toTypedArray(), null)
+                    val previews = badge.messages
+                    AlertDialog.Builder(this).setTitle(appName(key))
+                        .setItems(previews.map { it.text }.toTypedArray()) { _, index ->
+                            openNotification(key, previews[index].contentIntent)
+                        }
                         .setPositiveButton(android.R.string.ok, null).show()
                 }
             }
@@ -3716,23 +3735,19 @@ class HomeActivity : BaseActivity() {
 
     private fun shiftItem(item: JSONObject, direction: Int) {
         if (locked()) return
-        val rows = itemRows().toMutableList()
-        val same = rows.indices.filter { location(rows[it], item.optInt("page"), item.optString("kind") == "dock") }
-        val from = same.indexOfFirst { rows[it].optString("id") == item.optString("id") }
-        val to = same.getOrNull(from + direction)
-        if (from < 0 || to == null) {
+        val rows = itemRows()
+        val at = item.optInt("page")
+        val dock = item.optString("kind") == "dock"
+        val grid = CellMap(rows.filter { location(it, at, dock) },
+            if (dock) dockRows() else homeRows(), if (dock) dockColumns() else homeColumns())
+        val to = grid.shift(item, direction)
+        if (to == null) {
             feedback(tr("No position in this direction", "В этом направлении нет позиции", "Дар ин самт ҷой нест"))
             return
         }
-        if (rows[same[from]].has("row") || rows[to].has("row")) {
-            move(item, item.optInt("page"), item.optString("kind") == "dock", before = rows[to].optString("id"))
-            return
-        }
-        java.util.Collections.swap(rows, same[from], to)
-        saveItems(rows)
+        saveItems(rows, fillVacancies = false)
         Diagnostics.event("Layout", "Reordered direction=$direction", itemLabel(item))
-        feedback(if (direction < 0) tr("Moved to the previous position", "Перемещено на предыдущую позицию", "Ба ҷойи пеш кӯчонда шуд")
-            else tr("Moved to the next position", "Перемещено на следующую позицию", "Ба ҷойи навбатӣ кӯчонда шуд"))
+        feedback(coordinates(DrawerDropZone(at, dock, cell = to)))
     }
 
     private data class DrawerDrag(val key: String, val id: String? = null, val member: FolderMember? = null)

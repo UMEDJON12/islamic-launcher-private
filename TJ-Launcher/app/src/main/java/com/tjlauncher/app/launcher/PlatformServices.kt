@@ -154,7 +154,7 @@ class LauncherNotifications : NotificationListenerService() {
         val children = items.filterNot { it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 }
         val candidates = children.ifEmpty { items }
         val counts = mutableMapOf<BadgeKind, Int>()
-        val previews = ArrayList<String>()
+        val previews = ArrayList<NotificationPreview>()
         for (item in candidates) {
             val n = item.notification
             val extras = n.extras ?: android.os.Bundle.EMPTY
@@ -171,7 +171,7 @@ class LauncherNotifications : NotificationListenerService() {
                 else -> BadgeKind.GENERAL
             }
             counts[kind] = ((counts[kind] ?: 0).toLong() + count).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            if (preview.isNotEmpty() && previews.size < 12) previews.add(preview)
+            if (preview.isNotEmpty() && previews.size < 12) previews.add(NotificationPreview(preview, n.contentIntent))
             Diagnostics.event("Notifications", "kind=$kind count=$count source=$source summary=$summary",
                 detail = if (Diagnostics.detailed) "${item.packageName}: $preview" else null)
         }
