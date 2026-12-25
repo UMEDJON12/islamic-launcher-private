@@ -289,6 +289,9 @@ internal fun Context.explanation(key: String): String = when (key) {
     "theme" -> tr("Choose a light or dark interface, or follow Android.",
         "Выберите светлое или тёмное оформление либо следуйте настройкам Android.",
         "Намуди равшан, тира ё мувофиқ ба танзимоти Android-ро интихоб кунед.")
+    "gesture_back" -> tr("Choose an action or app for Back on the default home page. On other pages, Back returns you to that page first.",
+        "Выберите действие или приложение для кнопки «Назад» на главной странице. С другой страницы кнопка сначала вернёт вас на главную.",
+        "Барои тугмаи «Бозгашт» дар саҳифаи асосӣ амал ё барнома интихоб кунед. Дар саҳифаҳои дигар ин тугма аввал шуморо ба саҳифаи асосӣ бармегардонад.")
     "gesture_up1", "gesture_down1", "gesture_up2", "gesture_down2", "gesture_double", "gesture_tap2", "gesture_home" ->
         tr("Choose an action or app to open with this gesture on the home screen.",
             "Выберите действие или приложение для этого жеста на рабочем столе.",

@@ -1,9 +1,26 @@
 package com.tjlauncher.app.launcher
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class NotificationCountsTest {
+    @Test fun onlyAutoCancelPreviewsWithAKeyCanBeDismissedAfterSending() {
+        val preview = NotificationPreview("Chat", null, "key-1", autoCancel = true)
+        assertEquals("key-1", preview.dismissKey)
+        assertNull(preview.copy(autoCancel = false).dismissKey)
+        assertNull(preview.copy(sbnKey = "").dismissKey)
+        assertNull(preview.copy(sbnKey = " ").dismissKey)
+    }
+
+    @Test fun identicalTextWithANewNotificationKeyRefreshesTheBadge() {
+        val preview = NotificationPreview("Chat", null, "key-1", autoCancel = true)
+        fun badge(item: NotificationPreview) = Badge(mapOf(BadgeKind.MESSAGE to 1), listOf(item))
+        assertNotEquals(badge(preview), badge(preview.copy(sbnKey = "key-2")))
+        assertNotEquals(badge(preview), badge(preview.copy(autoCancel = false)))
+    }
+
     @Test fun messagingStyleUsesTheLargerCount() {
         assertEquals(8 to "messages", notificationTotal(8, 1, 0, false))
         assertEquals(15 to "number", notificationTotal(8, 15, 0, false))

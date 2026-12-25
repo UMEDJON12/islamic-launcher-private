@@ -534,7 +534,8 @@ class SettingsActivity : BaseActivity() {
             "down2" to tr("Swipe down with two fingers", "Свайп вниз двумя пальцами", "Лағжиш бо ду ангушт ба поён"),
             "tap2" to tr("Two-finger tap", "Нажатие двумя пальцами", "Ламс бо ду ангушт"),
             "double" to tr("Double tap", "Двойное нажатие", "Ду бор ламс"),
-            "home" to tr("Home on the home screen", "Кнопка «Домой» на рабочем столе", "Тугмаи хона дар мизи корӣ"))
+            "home" to tr("Home on the home screen", "Кнопка «Домой» на рабочем столе", "Тугмаи хона дар мизи корӣ"),
+            "back" to tr("Back on the home screen", "Кнопка «Назад» на рабочем столе", "Тугмаи «Бозгашт» дар мизи корӣ"))
         val actions = listOf("" to tr("No action", "Без действия", "Бе амал"),
             "drawer" to tr("App drawer", "Меню приложений", "Рӯйхати барномаҳо"),
             "search" to tr("Search", "Поиск", "Ҷустуҷӯ"),

@@ -520,9 +520,13 @@ class HomeActivity : BaseActivity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (choosing != null) finishChoosing()
-        else if (applications) { closeDrawer() }
-        else if (page != defaultPage()) selectPage(defaultPage())
+        when {
+            choosing != null -> finishChoosing()
+            folderDialog != null -> folderDialog?.dismiss()
+            applications -> closeDrawer()
+            page != defaultPage() -> selectPage(defaultPage())
+            else -> gesture("back")
+        }
     }
 
     private fun defaultPage() = Store.int("defaultPage", 0).coerceIn(0, pages - 1)
@@ -989,8 +993,8 @@ class HomeActivity : BaseActivity() {
         return userFont
     }
 
-    private fun openNotification(key: String, contentIntent: PendingIntent?) {
-        if (contentIntent == null) return targetApp(key)
+    private fun openNotification(key: String, preview: NotificationPreview) {
+        val contentIntent = preview.contentIntent ?: return targetApp(key)
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 val options = ActivityOptions.makeBasic()
@@ -1000,8 +1004,9 @@ class HomeActivity : BaseActivity() {
                 contentIntent.send()
             }
         } catch (_: PendingIntent.CanceledException) {
-            targetApp(key)
+            return targetApp(key)
         }
+        preview.dismissKey?.let { LauncherNotifications.dismiss(it) }
     }
 
     private fun targetApp(key: String) {
@@ -1812,7 +1817,7 @@ class HomeActivity : BaseActivity() {
 
         @android.annotation.SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (letters.isEmpty() || height == 0 || screenReaderActive()) return super.onTouchEvent(event)
+            if (letters.isEmpty() || height == 0 || a11y.isTouchExplorationEnabled) return super.onTouchEvent(event)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                     parent.requestDisallowInterceptTouchEvent(true)
@@ -3576,7 +3581,7 @@ class HomeActivity : BaseActivity() {
                     val previews = badge.messages
                     AlertDialog.Builder(this).setTitle(appName(key))
                         .setItems(previews.map { it.text }.toTypedArray()) { _, index ->
-                            openNotification(key, previews[index].contentIntent)
+                            openNotification(key, previews[index])
                         }
                         .setPositiveButton(android.R.string.ok, null).show()
                 }
@@ -3767,7 +3772,7 @@ class HomeActivity : BaseActivity() {
         view.setOnTouchListener { touched, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (source.member != null) readerOwnsGesture = screenReaderActive()
+                    if (source.member != null) readerOwnsGesture = a11y.isTouchExplorationEnabled
                     tracking = !locked() && !(readerOwnsGesture && focusMode())
                     startX = event.rawX
                     startY = event.rawY
@@ -3778,7 +3783,7 @@ class HomeActivity : BaseActivity() {
                         abs(event.rawY - startY) + abs(event.rawX - startX) > dp(14)) {
                         val owner = if (source.member != null) touched else launcherMount ?: return@setOnTouchListener false
                         activeDrawerDrag = source
-                        dragReader = readerOwnsGesture || screenReaderActive()
+                        dragReader = readerOwnsGesture
                         dragX = event.rawX.toInt()
                         dragY = event.rawY.toInt()
                         contentDrag = true
@@ -4467,7 +4472,8 @@ class HomeActivity : BaseActivity() {
         if (choosing != null) return super.dispatchTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                readerOwnsGesture = screenReaderActive()
+                // A paused reader can still be listed as an enabled accessibility service.
+                readerOwnsGesture = a11y.isTouchExplorationEnabled
                 pointers = 1
                 if (activeDrawerDrag == null) contentDrag = false
                 holdingTile = false

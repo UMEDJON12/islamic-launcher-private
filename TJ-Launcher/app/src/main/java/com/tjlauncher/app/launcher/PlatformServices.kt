@@ -118,7 +118,7 @@ class LauncherAccessibility : AccessibilityService() {
 
 class LauncherNotifications : NotificationListenerService() {
     override fun onListenerConnected() {
-        connected = true
+        listener = this
         Diagnostics.event("Notifications", "listener connected")
         update()
     }
@@ -131,11 +131,19 @@ class LauncherNotifications : NotificationListenerService() {
         update()
     }
     override fun onListenerDisconnected() {
-        connected = false
+        if (listener !== this) return
+        clearListener()
+        reconnectIfNeeded(this)
+    }
+    override fun onDestroy() {
+        if (listener === this) clearListener()
+        super.onDestroy()
+    }
+    private fun clearListener() {
+        listener = null
         badges = emptyMap()
         Diagnostics.event("Notifications", "listener disconnected")
         onChange?.invoke()
-        reconnectIfNeeded(this)
     }
 
     @Suppress("DEPRECATION")
@@ -171,18 +179,25 @@ class LauncherNotifications : NotificationListenerService() {
                 else -> BadgeKind.GENERAL
             }
             counts[kind] = ((counts[kind] ?: 0).toLong() + count).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            if (preview.isNotEmpty() && previews.size < 12) previews.add(NotificationPreview(preview, n.contentIntent))
+            if (preview.isNotEmpty() && previews.size < 12) {
+                previews.add(NotificationPreview(preview, n.contentIntent, item.key,
+                    autoCancel = n.flags and Notification.FLAG_AUTO_CANCEL != 0))
+            }
             Diagnostics.event("Notifications", "kind=$kind count=$count source=$source summary=$summary",
                 detail = if (Diagnostics.detailed) "${item.packageName}: $preview" else null)
         }
         return Badge(counts, previews)
     }
 
-    private fun update() {
+    private fun update(dismissedKey: String? = null) {
+        if (listener !== this) return
         val active = runCatching { activeNotifications.orEmpty().toList() }
             .onFailure { Diagnostics.failure("Notifications", it) }.getOrDefault(emptyList())
         val dialer = runCatching { getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage }.getOrNull()
-        val next = active.filter { runCatching { eligible(it) }.onFailure { err -> Diagnostics.failure("Notifications", err) }.getOrDefault(false) }
+        val next = active.filter { item ->
+            item.key != dismissedKey && runCatching { eligible(item) }
+                .onFailure { err -> Diagnostics.failure("Notifications", err) }.getOrDefault(false)
+        }
             .groupBy { it.packageName to it.user }
             .mapNotNull { (key, items) ->
                 runCatching { key to badgeFor(items, dialer) }.onFailure { Diagnostics.failure("Notifications", it) }.getOrNull()
@@ -195,9 +210,21 @@ class LauncherNotifications : NotificationListenerService() {
     companion object {
         @Volatile internal var badges = emptyMap<Pair<String, android.os.UserHandle>, Badge>()
             private set
-        @Volatile var connected = false
-            private set
+        @Volatile private var listener: LauncherNotifications? = null
+        val connected: Boolean get() = listener != null
         @Volatile var onChange: (() -> Unit)? = null
+
+        fun dismiss(notificationKey: String) {
+            if (notificationKey.isBlank()) return
+            val service = listener ?: return
+            try {
+                service.cancelNotification(notificationKey)
+                // Removal is asynchronous. Reconcile with Android again in onNotificationRemoved.
+                service.update(dismissedKey = notificationKey)
+            } catch (error: Exception) {
+                Diagnostics.failure("Notification dismissal", error)
+            }
+        }
 
         private val rebind = java.util.concurrent.Executors.newSingleThreadExecutor()
         private val rebindPending = java.util.concurrent.atomic.AtomicBoolean()
