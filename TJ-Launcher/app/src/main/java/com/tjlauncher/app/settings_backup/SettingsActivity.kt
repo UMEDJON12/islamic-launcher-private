@@ -84,7 +84,9 @@ class SettingsActivity : BaseActivity() {
         lastSettingTitle = null
         renderedPage = page
         readerFocus.cancel()
-        val title = when (page) {
+        val editor = MenuKind.entries.firstOrNull { it.preference == page }
+        val title = editor?.let(::editorTitle) ?: when (page) {
+            "menus" -> menusTitle()
             "home" -> tr("Home screen", "Рабочий стол", "Мизи корӣ")
             "dock" -> tr("Dock", "Док-бар", "Лавҳаи поён")
             "drawer" -> tr("App drawer", "Меню приложений", "Рӯйхати барномаҳо")
@@ -99,7 +101,10 @@ class SettingsActivity : BaseActivity() {
             else -> tr("Launcher settings", "Настройки лаунчера", "Танзимоти лаунчер")
         }
         val body = screen(title) { onBackPressed() }
-        when (page) {
+        if (editor != null) editMenu(body, editor) else when (page) {
+            "menus" -> MenuKind.entries.forEach { kind ->
+                body.settingRow(editorTitle(kind), explanation(kind.preference)) { route(kind.preference) }
+            }
             "home" -> home(body)
             "dock" -> dock(body)
             "drawer" -> drawer(body)
@@ -149,6 +154,7 @@ class SettingsActivity : BaseActivity() {
         launcher.item("dock", R.drawable.ui_up, tr("Dock", "Док-бар", "Лавҳаи поён"))
         launcher.item("drawer", R.drawable.ui_alphabet, tr("App drawer", "Меню приложений", "Рӯйхати барномаҳо"))
         launcher.item("theme", R.drawable.ui_moon, tr("Theme, icons and text", "Тема, значки и текст", "Мавзуъ, нишонаҳо ва матн"))
+        launcher.item("menus", R.drawable.ui_settings, menusTitle())
         launcher.item("gestures", R.drawable.ui_settings, tr("Gestures and app lock", "Жесты и блокировка приложений", "Имову ишора ва қулфи барномаҳо"))
         launcher.item("screenSearch", R.drawable.ui_screen_search, ScreenSearch.label(this@SettingsActivity))
 
@@ -525,6 +531,77 @@ class SettingsActivity : BaseActivity() {
             .sortedBy { it.second }
     }
 
+    private fun menusTitle() = tr("Context menus", "Контекстные меню", "Менюҳои матнӣ")
+
+    private fun editorTitle(kind: MenuKind) = when (kind) {
+        MenuKind.HOME -> tr("Home screen app menu", "Меню приложения на рабочем столе", "Менюи барнома дар мизи корӣ")
+        MenuKind.DRAWER -> tr("App menu in the app drawer", "Меню приложения в меню приложений", "Менюи барнома дар рӯйхати барномаҳо")
+        MenuKind.FOLDER -> tr("Folder menu", "Меню папки", "Менюи ҷузвдон")
+    }
+
+    private fun editMenu(body: LinearLayout, kind: MenuKind) = with(body) {
+        val order = kind.read()
+        val up = tr("Move up", "Поднять выше", "Болотар бурдан")
+        val down = tr("Move down", "Опустить ниже", "Поёнтар бурдан")
+        addView(text(explanation("menuEdit"), 15f))
+        order.keys.forEachIndexed { index, key ->
+            val name = menuLabel(key) + if (key in readerActions)
+                tr(" (screen reader)", " (скринридер)", " (экранхон)") else ""
+            fun position(n: Int) = tr("“$name”, position $n", "«$name» — позиция $n", "«$name» — ҷойи $n")
+            fun move(delta: Int) {
+                val changed = kind.read().move(key, delta)
+                if (index + delta !in order.keys.indices) return
+                save(kind.preference, changed.encode())
+                lastSettingTitle = key
+                render()
+                settingsScroll?.post {
+                    val target = settingsScroll?.findViewWithTag<android.view.View>(key)
+                    target?.requestRectangleOnScreen(android.graphics.Rect(0, 0, target.width, target.height), true)
+                    feedback(position(index + delta + 1))
+                }
+            }
+            val line = row().apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+            val toggle = Switch(this@SettingsActivity).apply {
+                tag = key
+                text = name
+                contentDescription = position(index + 1)
+                isChecked = key !in order.hidden
+                setTextColor(palette.title)
+                switchPadding = dp(8)
+                minimumHeight = dp(60)
+                setOnClickListener {
+                    val next = kind.read().visible(key, isChecked)
+                    if (next == null) {
+                        isChecked = true
+                        feedback(tr("Keep at least one item visible", "Оставьте хотя бы один пункт включённым",
+                            "Камаш як бандро фаъол гузоред"))
+                    } else save(kind.preference, next.encode())
+                }
+            }
+            line.addView(toggle, LinearLayout.LayoutParams(0, -2, 1f))
+            val moves = mutableListOf<Pair<String, () -> Unit>>()
+            for ((delta, label) in listOf(-1 to up, 1 to down)) {
+                val allowed = index + delta in order.keys.indices
+                if (allowed) moves += label to { move(delta) }
+                val arrow = if (delta < 0) "↑" else "↓"
+                line.addView(compactButton(arrow) { move(delta) }.apply {
+                    contentDescription = "$label, $name"
+                    isEnabled = allowed
+                    alpha = if (allowed) 1f else .35f
+                    setPadding(0, 0, 0, 0)
+                }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            }
+            customActions(toggle, moves)
+            addView(line)
+        }
+        settingRow(tr("Reset to defaults", "Сбросить по умолчанию", "Барқарор кардани пешфарз"),
+            explanation("menuReset")) {
+            save(kind.preference, null)
+            render()
+            feedback(tr("Menu reset", "Меню сброшено", "Меню барқарор шуд"))
+        }
+    }
+
     private fun gestures(body: LinearLayout) = with(body) {
         setting(tr("Gesture vibration", "Вибрация жестов", "Ларзиши имову ишора"), "gestureVibration")
         val input = linkedMapOf(
@@ -535,6 +612,8 @@ class SettingsActivity : BaseActivity() {
             "tap2" to tr("Two-finger tap", "Нажатие двумя пальцами", "Ламс бо ду ангушт"),
             "double" to tr("Double tap", "Двойное нажатие", "Ду бор ламс"),
             "home" to tr("Home on the home screen", "Кнопка «Домой» на рабочем столе", "Тугмаи хона дар мизи корӣ"),
+            "assist" to tr("Long press Home anywhere (assistant)", "Долгое нажатие «Домой» везде (помощник)",
+                "Нигоҳ доштани «Хона» дар ҳама ҷо (ёвар)"),
             "back" to tr("Back on the home screen", "Кнопка «Назад» на рабочем столе", "Тугмаи «Бозгашт» дар мизи корӣ"))
         val actions = listOf("" to tr("No action", "Без действия", "Бе амал"),
             "drawer" to tr("App drawer", "Меню приложений", "Рӯйхати барномаҳо"),
@@ -545,6 +624,10 @@ class SettingsActivity : BaseActivity() {
             "screenSearch" to ScreenSearch.label(this@SettingsActivity))
         val apps = installedActions()
         input.forEach { (key, label) -> choice(label, "gesture_$key", actions + apps, if (key in listOf("up1", "up2")) "drawer" else "") }
+        settingRow(tr("Choose the default digital assistant", "Выбрать цифровой помощник по умолчанию",
+            "Интихоби ёвари рақамии пешфарз"), explanation("defaultAssist")) {
+            openSystem(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+        }
         val options = listOf(0, 1, 3, 5, 10, 30)
         val title = tr("Lock again after, minutes", "Повторная блокировка приложения, мин", "Қулфи дубора, дақиқа")
         settingRow(title, explanation("lockTimeout"), Store.int("lockTimeout", 0).toString()) {

@@ -88,7 +88,7 @@ internal object ScreenSearch {
                 Settings.Secure.getString(context.contentResolver, setting)?.let(ComponentName::unflattenFromString)?.packageName
             }
         }.getOrNull() ?: assist.resolveActivity(context.packageManager)?.packageName
-        if (!googleInstalled || default != google) {
+        if (!googleInstalled || (default != google && default != context.packageName)) {
             notify(context, if (!googleInstalled) context.tr("The Google app is unavailable on this device.",
                 "Приложение Google недоступно на этом устройстве.", "Барномаи Google дар ин дастгоҳ дастрас нест.")
             else context.tr("Select Google as the default digital assistant in Android settings.",
@@ -96,7 +96,8 @@ internal object ScreenSearch {
                 "Дар танзимоти Android Google-ро ҳамчун ёвари пешфарз интихоб кунед."))
             return
         }
-        if (triggerCircleToSearch(context)) return
+        // With TJ Launcher as assistant, only use Google's package-scoped fallback.
+        if (default == google && triggerCircleToSearch(context)) return
         try {
             assist.setPackage(google)
             if (context !is Activity) assist.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

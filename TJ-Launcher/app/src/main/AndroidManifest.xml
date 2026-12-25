@@ -28,6 +28,13 @@
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>
+        <activity android:name=".launcher.AssistActivity" android:exported="true" android:noHistory="true"
+            android:excludeFromRecents="true" android:taskAffinity="" android:theme="@style/SearchLaunchTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
         <activity android:name=".launcher.ScreenSearchActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="" android:theme="@style/SearchLaunchTheme" />
         <service android:name=".launcher.ScreenSearchTile" android:exported="true" android:icon="@drawable/ui_screen_search" android:label="@string/circle_search" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

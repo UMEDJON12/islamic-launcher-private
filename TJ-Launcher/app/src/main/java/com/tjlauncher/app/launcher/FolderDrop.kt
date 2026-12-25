@@ -17,13 +17,15 @@ internal class FolderDrop(
     val title: String,
     val original: List<String>,
     val key: String,
-    val reorder: Boolean
+    val reorder: Boolean,
+    val keys: List<String> = listOf(key)
 ) {
-    val remaining = if (reorder) original - key else original
+    val remaining = if (reorder) original.filterNot(keys.toSet()::contains) else original
     val current = if (reorder) original.indexOf(key) else -1
     fun insert(index: Int): List<String>? {
-        if (key.isBlank() || reorder != (key in original) || index !in 0..remaining.size) return null
-        return remaining.toMutableList().apply { add(index, key) }
+        if (keys.isEmpty() || keys.distinct().size != keys.size || index !in 0..remaining.size ||
+            keys.any { it.isBlank() || reorder != (it in original) }) return null
+        return remaining.toMutableList().apply { addAll(index, keys) }
     }
 
     fun label(activity: BaseActivity, index: Int, name: (String) -> String): String {

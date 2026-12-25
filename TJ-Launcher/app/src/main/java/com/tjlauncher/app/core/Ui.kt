@@ -370,10 +370,16 @@ open class BaseActivity : FragmentActivity() {
     }
 
     fun customActions(view: View, options: List<Pair<String, () -> Unit>>) {
-        if (options.isEmpty()) return
+        if (options.isNotEmpty()) customActions(view) { options }
+    }
+
+    // Resolve on node requests so cached tiles reflect profile changes, shortcuts and notifications.
+    fun customActions(view: View, resolve: () -> List<Pair<String, () -> Unit>>) {
         view.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            private var options = emptyList<Pair<String, () -> Unit>>()
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
+                options = resolve()
                 options.forEachIndexed { index, option ->
                     info.addAction(AccessibilityNodeInfo.AccessibilityAction(0x01ff0000 + index, option.first))
                 }

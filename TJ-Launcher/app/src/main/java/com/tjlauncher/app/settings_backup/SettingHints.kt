@@ -4,6 +4,30 @@ import android.content.Context
 import com.tjlauncher.app.core.tr
 
 internal fun Context.explanation(key: String): String = when (key) {
+    "menus" -> tr("Choose and reorder actions for apps and folders, including screen reader actions.",
+        "Настройте видимость и порядок действий для приложений и папок, в том числе для скринридера.",
+        "Намоиш ва тартиби амалҳоро барои барномаҳо, ҷузвдонҳо ва экранхон танзим кунед.")
+    "menuHome" -> tr("Applies to shortcuts on home pages, in the dock and inside folders.",
+        "Для ярлыков на страницах рабочего стола, в док-баре и внутри папок.",
+        "Барои миёнабурҳои мизи корӣ, лавҳаи поён ва дохили ҷузвдонҳо.")
+    "menuDrawer" -> tr("Choose the actions available in All apps.",
+        "Выберите действия для значков в списке «Все приложения».",
+        "Амалҳои нишонаҳоро дар рӯйхати «Ҳамаи барномаҳо» интихоб кунед.")
+    "menuFolder" -> tr("Choose actions for folders on the home screen and in the drawer.",
+        "Выберите действия для папок на рабочем столе и в меню приложений.",
+        "Амалҳои ҷузвдонҳоро дар мизи корӣ ва рӯйхати барномаҳо интихоб кунед.")
+    "menuEdit" -> tr("Turn items on to show them. Use the arrows or screen reader actions to change their order. Unavailable actions are skipped.",
+        "Включите нужные пункты. Меняйте порядок стрелками или действиями скринридера. Недоступные действия пропускаются.",
+        "Бандҳои лозимиро фаъол кунед. Тартибро бо тирчаҳо ё амалҳои экранхон иваз кунед. Амалҳои дастнорас намоиш дода намешаванд.")
+    "menuReset" -> tr("Show all items in their original order in this menu.",
+        "Показать все пункты этого меню в исходном порядке.",
+        "Ҳамаи бандҳои ин менюро бо тартиби аввала нишон диҳед.")
+    "gesture_assist" -> tr("Choose what happens when Android calls TJ Launcher as the assistant from any app.",
+        "Выберите действие при вызове TJ Launcher как помощника из любого приложения.",
+        "Ҳангоми даъвати TJ Launcher ҳамчун ёвар аз ҳар барнома амалеро интихоб кунед.")
+    "defaultAssist" -> tr("Choosing TJ Launcher replaces Google as your default assistant. Screen search depends on Google app support.",
+        "Если выбрать TJ Launcher, он заменит Google как помощника по умолчанию. Поиск на экране зависит от поддержки приложения Google.",
+        "Агар TJ Launcher-ро интихоб кунед, он ба ҷойи Google ёвари пешфарз мешавад. Ҷустуҷӯ дар экран аз дастгирии барномаи Google вобаста аст.")
     "home" -> tr("Choose the grid, wallpaper and page transitions.",
         "Настройте сетку, обои и перелистывание страниц.",
         "Тӯр, замина ва гузариши саҳифаҳоро танзим кунед.")

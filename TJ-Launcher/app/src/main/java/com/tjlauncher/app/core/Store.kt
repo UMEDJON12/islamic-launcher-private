@@ -129,7 +129,7 @@ object Store {
     private fun save(settings: JSONObject) = persist(listOf(Section(CONFIG, settings.toString())))
 
     private val profiles = setOf("home", "tabs", "layoutProfiles")
-    private val layoutKeys = setOf(
+    private val layoutKeys = MenuKind.entries.map { it.preference }.toSet() + setOf(
         "pages","defaultPage","homeColumns","homeRows","margin","homeLocked","fillEmptyCells","keepPage","rotate","wallpaper","wallpaperScroll","wallpaperShade",
         "darkBars","immersion","effect","animation","pageSpeed","launchAnimation","fullWidgets","clockScale","readerPlacement","doubleTapEmptyLock","folderTitles","folderCorner",
         "homeSearch","screenSearchBar",
