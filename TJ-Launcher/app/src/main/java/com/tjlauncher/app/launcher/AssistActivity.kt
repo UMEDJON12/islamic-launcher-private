@@ -31,7 +31,7 @@ internal fun Activity.systemGesture(action: String) {
         }
         else -> return
     }
-    startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", "permissions"))
+    startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("page", "permissions"))
 }
 
 class AssistActivity : Activity() {
@@ -42,7 +42,7 @@ class AssistActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
             val action = Store.text("gesture_assist")
             when {
-                action.isEmpty() -> startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", "gestures"))
+                action.isEmpty() -> startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("page", "gestures"))
                 action in listOf("drawer", "search") || action.startsWith("app:") ->
                     startActivity(Intent(this, HomeActivity::class.java).setAction(OPEN_ASSIST)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))

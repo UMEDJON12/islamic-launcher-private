@@ -9,6 +9,10 @@ import android.app.role.RoleManager
 import android.content.*
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.View
+import android.view.ViewGroup
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
@@ -43,6 +47,16 @@ class SettingsActivity : BaseActivity() {
         history.addAll(state?.getStringArrayList("history").orEmpty())
         render()
     }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasExtra("page")) {
+            page = intent.getStringExtra("page").orEmpty()
+            history.clear()
+            render()
+        }
+    }
+
     override fun onSaveInstanceState(state: Bundle) {
         state.putString("page", page)
         state.putStringArrayList("history", history)
@@ -269,21 +283,63 @@ class SettingsActivity : BaseActivity() {
         }
     }
 
+    private fun swatch(hex: String) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setSize(dp(20), dp(20))
+        setStroke(dp(1), Color.GRAY)
+        setColor(runCatching { Color.parseColor(hex) }.getOrDefault(Color.TRANSPARENT))
+    }
+
     private fun LinearLayout.color(title: String, key: String, initial: String) {
-        settingRow(title, explanation(key), Store.text(key, initial).ifBlank { tr("Default", "По умолчанию", "Пешфарз") }) {
-            val field = input(title, Store.text(key, initial))
-            edit(title, listOf(field)) {
-                val value = field.text.toString().trim()
-                if (value.isNotEmpty() && !Regex("#[0-9A-Fa-f]{6}").matches(value)) {
-                    field.error = "#RRGGBB"
-                    false
-                } else {
-                    save(key, value)
-                    render()
-                    true
+        val current = namedColor(Store.text(key, initial))
+        fun label(color: NamedColor) = tr(color.en, color.ru, color.tg)
+        settingRow(title, explanation(key), label(current)) {
+            val custom = tr("Custom color (HEX)…", "Свой цвет (HEX)…", "Ранги дигар (HEX)…")
+            val labels = colorPalette.map(::label) + custom
+            val selected = colorPalette.indexOf(current).let { if (it < 0) labels.lastIndex else it }
+            val adapter = object : ArrayAdapter<String>(this@SettingsActivity,
+                android.R.layout.simple_list_item_single_choice, labels) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val row = super.getView(position, convertView, parent) as CheckedTextView
+                    val hex = colorPalette.getOrNull(position)?.hex?.ifEmpty { initial }
+                        ?: current.hex.takeIf { selected == position }
+                    row.setCompoundDrawablesRelativeWithIntrinsicBounds(hex?.let(::swatch), null, null, null)
+                    row.compoundDrawablePadding = dp(12)
+                    row.setSingleLine(false)
+                    row.minHeight = dp(52)
+                    row.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    if (position == labels.lastIndex && selected == position) row.text = label(current) + " — " + custom
+                    return row
                 }
             }
+            val dialog = AlertDialog.Builder(this@SettingsActivity).setTitle(title)
+                .setSingleChoiceItems(adapter, selected) { dialog, index ->
+                    dialog.dismiss()
+                    if (index < colorPalette.size) {
+                        save(key, colorPalette[index].hex.ifEmpty { initial })
+                        render()
+                    } else {
+                        val field = input(title, current.hex)
+                        edit(title, listOf(field)) {
+                            val value = field.text.toString().trim()
+                            if (!Regex("#[0-9A-Fa-f]{6}").matches(value)) {
+                                field.error = "#RRGGBB"
+                                false
+                            } else {
+                                save(key, value)
+                                render()
+                                true
+                            }
+                        }
+                    }
+                }.setNegativeButton(android.R.string.cancel, null).show()
+            dialog.window?.let { applyNavigationAppearance(it) }
         }
+        val line = getChildAt(childCount - 1) as LinearLayout
+        line.addView(View(this@SettingsActivity).apply {
+            background = swatch(current.hex)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(8) })
     }
 
     private fun accessibility(body: LinearLayout) = with(body) {
@@ -387,6 +443,8 @@ class SettingsActivity : BaseActivity() {
             "Бо ду бор ламс кардани ҷойи холӣ экранро хомӯш кардан"), "doubleTapEmptyLock", false)
         setting(tr("Fill empty cells", "Заполнять пустые ячейки", "Пур кардани хонаҳои холӣ"),
             "fillEmptyCells", true)
+        setting(tr("Automatically remove empty pages", "Автоматически удалять пустые страницы",
+            "Нест кардани саҳифаҳои холӣ ба таври худкор"), "removeEmptyPages", true)
         setting(tr("Lock layout", "Заблокировать разметку", "Қулфи тарҳ"), "homeLocked")
         setting(tr("Add newly installed apps to home", "Добавлять значки новых приложений на рабочий стол",
             "Иловаи барномаҳои нав ба мизи корӣ"), "autoAddApps")

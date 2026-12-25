@@ -114,3 +114,17 @@ internal fun dragPageStep(x: Int, width: Int, edge: Int, page: Int, count: Int):
     x >= width - edge && page + 1 < count -> 1
     else -> 0
 }
+
+internal fun canExtendDrag(count: Int, temporary: Boolean, external: Boolean,
+                           lastIds: Set<String>, moving: Set<String>): Boolean =
+    count < 20 && !temporary && (external || lastIds.any { it !in moving })
+
+internal fun dockEdgeStep(x: Int, width: Int, edge: Int, count: Int): Int = when {
+    count <= 1 || x !in 0 until width -> 0
+    x <= edge -> -1
+    x >= width - edge -> 1
+    else -> 0
+}
+
+internal fun committedPageCount(stored: Int, occupied: Boolean) =
+    if (occupied && stored < 20) stored + 1 else stored

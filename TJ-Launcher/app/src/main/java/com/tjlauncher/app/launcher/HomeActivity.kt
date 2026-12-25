@@ -58,6 +58,9 @@ class HomeActivity : BaseActivity() {
     private var currentIconPack = ""
     private var refreshRunning = false
     private var refreshAgain = false
+    private val confirmedRemovals = mutableSetOf<Pair<String, UserHandle>>()
+    private var pendingUninstallPackage: String? = null
+    private val recheckUninstall = Runnable { checkUninstall(retry = false) }
     private val changedPackages = mutableSetOf<Pair<String, UserHandle>>()
     private var iconRevision = -1L
     private val handler = Handler(Looper.getMainLooper())
@@ -78,20 +81,65 @@ class HomeActivity : BaseActivity() {
     private var repeatingTurn = false
     private var dragX = 0
     private var dragY = 0
+    private var temporaryPage = false
+    private var dockDragEdge = 0
+    private val turnDock = object : Runnable {
+        override fun run() {
+            if (activeDrawerDrag == null || dockDragEdge == 0 || dockDragEdge != currentDockEdge()) {
+                setDockEdge(0)
+                return
+            }
+            switchDock(dockDragEdge, dragging = true)
+            handler.postDelayed(this, 650L)
+        }
+    }
+
+    private fun currentDockEdge(): Int {
+        val bounds = dockContainer?.let(::onScreen) ?: return 0
+        if (dragY !in bounds.top until bounds.bottom) return 0
+        return dockEdgeStep(dragX - bounds.left, bounds.width(), dp(48), dockPages())
+    }
+
+    private fun setDockEdge(step: Int) {
+        if (step == dockDragEdge) return
+        handler.removeCallbacks(turnDock)
+        dockDragEdge = step
+        if (step != 0) handler.postDelayed(turnDock, 400L)
+    }
+
+    private fun canExtend(source: DrawerDrag): Boolean {
+        val moving = selection?.items?.mapNotNull { it.id }?.toSet() ?: setOfNotNull(source.id)
+        val external = source.id == null || layoutCache.any { it.optString("id") == source.id && it.optString("kind") == "dock" }
+        val last = layoutCache.filter { location(it, pages - 1, false) }.mapTo(hashSetOf()) { it.optString("id") }
+        return canExtendDrag(pages, temporaryPage, external, last, moving)
+    }
+
     private val turnDrawerDragPage = object : Runnable {
         override fun run() {
             val pager = homePager ?: return
             val step = drawerDragEdge
             val target = pager.currentItem + step
-            if (activeDrawerDrag == null || step == 0 || target !in 0 until pages) {
+            val source = activeDrawerDrag ?: return
+            if (step == 1 && target == pages && canExtend(source)) {
+                cancelHover()
+                pagerAnimation?.cancel()
+                temporaryPage = true
+                pages++
+                homePages?.notifyItemInserted(target)
+                pager.setCurrentItem(target, true)
+                clearDrawerDragEdge()
+                return
+            }
+            if (step == 0 || target !in 0 until pages) {
                 drawerDragEdge = 0
                 return
             }
             cancelHover()
             pagerAnimation?.cancel()
-            repeatingTurn = target + step in 0 until pages
+            repeatingTurn = target + step in 0 until pages ||
+                (step == 1 && target == pages - 1 && canExtend(source))
             pager.setCurrentItem(target, true)
-            if (repeatingTurn) handler.postDelayed(this, 650L)
+            if (repeatingTurn) handler.postDelayed(this, if (step == 1 && target == pages - 1) 375L else 650L)
             else drawerDragEdge = 0
         }
     }
@@ -110,7 +158,7 @@ class HomeActivity : BaseActivity() {
             refreshSettings(iconsDue)
             iconsDue = false
         }
-        pendingInventory?.also { pendingInventory = null }?.invoke()
+        if (activeDrawerDrag == null) pendingInventory?.also { pendingInventory = null }?.invoke()
         if (reloadDue) { reloadDue = false; reload() }
         if (badgesDue) refreshBadges()
         deferredWidgets.entries.map { it.key to it.value }.forEach { (slot, item) ->
@@ -269,8 +317,14 @@ class HomeActivity : BaseActivity() {
     private var lastTap = 0L
     private val unlockUntil = mutableMapOf<String, Long>()
     private val callback = object : LauncherApps.Callback() {
-        override fun onPackageRemoved(packageName: String, user: UserHandle) = packagesChanged(listOf(packageName), user)
-        override fun onPackageAdded(packageName: String, user: UserHandle) = packagesChanged(listOf(packageName), user)
+        override fun onPackageRemoved(packageName: String, user: UserHandle) {
+            confirmedRemovals.add(packageName to user)
+            packagesChanged(listOf(packageName), user)
+        }
+        override fun onPackageAdded(packageName: String, user: UserHandle) {
+            confirmedRemovals.remove(packageName to user)
+            packagesChanged(listOf(packageName), user)
+        }
         override fun onPackageChanged(packageName: String, user: UserHandle) = packagesChanged(listOf(packageName), user)
         override fun onPackagesAvailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) =
             packagesChanged(packageNames.toList(), user)
@@ -345,12 +399,23 @@ class HomeActivity : BaseActivity() {
         super.onStop()
     }
 
+    private fun checkUninstall(retry: Boolean) {
+        val name = pendingUninstallPackage ?: return
+        handler.removeCallbacks(recheckUninstall)
+        val user = Process.myUserHandle()
+        val missing = packageMissing(name, user)
+        if (missing) confirmedRemovals.add(name to user)
+        if (retry && !missing) handler.postDelayed(recheckUninstall, 400L)
+        else pendingUninstallPackage = null
+        reload()
+    }
+
     override fun onResume() {
         val resumed = SystemClock.elapsedRealtime()
         super.onResume()
         LauncherNotifications.reconnectIfNeeded(this)
         leftHome = false
-        pages = Store.int("pages", 1).coerceIn(1, 20)
+        if (!temporaryPage) pages = Store.int("pages", 1).coerceIn(1, 20)
         if (page !in 0 until pages) page = defaultPage()
         val closeDrawer = restoreFolder == null && folderDialog == null && lastApp != null && applications && Store.bool("drawerClose", false)
         val returning = lastApp != null
@@ -376,7 +441,8 @@ class HomeActivity : BaseActivity() {
         }
         if (displayedBadges !== LauncherNotifications.badges) refreshBadges()
         // BaseActivity.onResume recreates this activity when the language changes.
-        if (!inventoryLoaded && !refreshRunning && !reloadDue) reload()
+        if (pendingUninstallPackage != null) checkUninstall(retry = true)
+        else if (!inventoryLoaded && !refreshRunning && !reloadDue) reload()
         if (Diagnostics.enabled) launcherMount?.let {
             measureFrame(it, "Resume page=$page", resumed)
             if (inventoryLoaded && !applications && readyWatch == null) measureIcons(resumed)
@@ -440,13 +506,13 @@ class HomeActivity : BaseActivity() {
     override fun onPause() {
         readerFocus.cancel()
         LauncherNotifications.onChange = null
-        if (Store.runtime.getInt("page", -1) != page) Store.runtime.edit().putInt("page", page).apply()
+        if (!temporaryPage && Store.runtime.getInt("page", -1) != page) Store.runtime.edit().putInt("page", page).apply()
         super.onPause()
     }
 
     override fun onSaveInstanceState(out: Bundle) {
         if (Diagnostics.enabled) android.util.Log.i("TJHomePerf", "Save page=$page")
-        out.putInt("page", page)
+        out.putInt("page", page.coerceAtMost(Store.int("pages", 1) - 1))
         out.putInt("dockPage",dockPage)
         out.putString("tab",activeTab)
         out.putString("lastApp",lastApp)
@@ -479,6 +545,7 @@ class HomeActivity : BaseActivity() {
         activeDrawerDrag = null
         pagerAnimation?.cancel()
         unregisterReceiver(profileChanges)
+        handler.removeCallbacks(recheckUninstall)
         appsApi.unregisterCallback(callback)
         executor.shutdownNow()
         warmSession.incrementAndGet()
@@ -536,7 +603,7 @@ class HomeActivity : BaseActivity() {
 
     private fun defaultPage() = Store.int("defaultPage", 0).coerceIn(0, pages - 1)
     private fun locked() = Store.bool("homeLocked") || Store.runtime.getBoolean("temporaryLock", false)
-    private fun settings(page: String = "") = startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", page))
+    private fun settings(page: String = "") = startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("page", page))
 
     private fun reload() {
         if (executor.isShutdown) return
@@ -550,6 +617,7 @@ class HomeActivity : BaseActivity() {
         // resolved to an installed app, never an unresolved entry from a restored profile.
         val imports = importedTargets.keys.filter { it.startsWith("import:") }
             .mapNotNull { key -> importedApp(key)?.let { key to it.key } }
+        val confirmed = confirmedRemovals.toSet()
         val affected = changedPackages.toSet()
         changedPackages.clear()
         val started = SystemClock.elapsedRealtime()
@@ -564,11 +632,10 @@ class HomeActivity : BaseActivity() {
                             if (it.isNotEmpty()) successful += profile
                         }
                     }.onFailure { Diagnostics.failure("Apps", it) }.getOrDefault(emptyList())
-                }.map {
+                }.filterNot { (it.componentName.packageName to it.user) in confirmed }.map {
                     App("${users.getSerialNumberForUser(it.user)}:${it.componentName.flattenToShortString()}", it.label.toString(), it)
                 }.distinctBy { it.key }
-                val missing = if (list.isEmpty()) emptySet() else
-                    findRemovedKeys(candidates + imports.map { it.second }, list, profiles, successful)
+                val missing = findRemovedKeys(candidates + imports.map { it.second }, list, profiles, successful, confirmed)
                 val removed = missing + imports.filter { it.second in missing }.map { it.first }
                 val order = java.text.Collator.getInstance(language())
                 val packs = listOf("org.adw.launcher.THEMES", "com.novalauncher.THEME").flatMap { action ->
@@ -581,7 +648,12 @@ class HomeActivity : BaseActivity() {
                 refreshRunning = false
                 if (isDestroyed || isFinishing) return@apply
                 inventory?.let { (list, removed, packs) ->
-                    if (list.isEmpty() && apps.isNotEmpty()) return@let
+                    if (!confirmedRemovals.containsAll(confirmed)) return@let // Reinstalled during the scan.
+                    confirmedRemovals.removeAll(confirmed)
+                    if (list.isEmpty() && apps.isNotEmpty()) {
+                        pruneRemovedApps(removed)
+                        return@let
+                    }
                     inventoryLoaded = list.isNotEmpty()
                     val dirty = apps.filter { (it.info.componentName.packageName to it.info.user) in affected }.map { it.key }
                     val keys = list.map { it.key }.toSet()
@@ -619,34 +691,38 @@ class HomeActivity : BaseActivity() {
                 if (refreshAgain) { refreshAgain = false; reload() }
             }
             runOnUiThread {
-                if (swiping()) pendingInventory = applyInventory else applyInventory()
+                if (swiping() || activeDrawerDrag != null) pendingInventory = applyInventory else applyInventory()
             }
         }
     }
 
     private fun findRemovedKeys(
-        candidates: List<String>, list: List<App>, profiles: Map<Long, UserHandle>, successful: Set<UserHandle>
+        candidates: List<String>, list: List<App>, profiles: Map<Long, UserHandle>, successful: Set<UserHandle>,
+        confirmed: Set<Pair<String, UserHandle>>
     ): Set<String> {
         val valid = list.mapTo(hashSetOf()) { it.key }
         val uninstall = mutableMapOf<Pair<UserHandle, String>, Boolean>()
         return candidates.distinct().filterTo(hashSetOf()) { key ->
-            if (key in valid || key.startsWith("action:")) return@filterTo false
+            if (key.startsWith("action:")) return@filterTo false
             val serial = key.substringBefore(':').toLongOrNull()?.takeIf { it >= 0 } ?: return@filterTo false
             val component = ComponentName.unflattenFromString(key.substringAfter(':')) ?: return@filterTo false
             val profile = profiles[serial] ?: return@filterTo false
-            if (profile !in successful || users.isQuietModeEnabled(profile)) return@filterTo false
-            uninstall.getOrPut(profile to component.packageName) {
-                try {
-                    val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
-                    appsApi.getApplicationInfo(component.packageName, flags, profile)
-                    false
-                } catch (_: PackageManager.NameNotFoundException) {
-                    runCatching { !appsApi.isPackageEnabled(component.packageName, profile) }.getOrDefault(false)
-                } catch (failure: Exception) {
-                    Diagnostics.failure("Apps", failure)
-                    false
-                }
-            }
+            if ((component.packageName to profile) in confirmed) return@filterTo true
+            if (key in valid || profile !in successful || users.isQuietModeEnabled(profile)) return@filterTo false
+            uninstall.getOrPut(profile to component.packageName) { packageMissing(component.packageName, profile) }
+        }
+    }
+
+    private fun packageMissing(name: String, profile: UserHandle): Boolean {
+        return try {
+            val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
+            appsApi.getApplicationInfo(name, flags, profile)
+            false
+        } catch (_: PackageManager.NameNotFoundException) {
+            true
+        } catch (failure: Exception) {
+            Diagnostics.failure("Apps", failure)
+            false
         }
     }
 
@@ -656,29 +732,34 @@ class HomeActivity : BaseActivity() {
         val groups = tabs()
         var shortcuts = 0
         var memberships = 0
-        fun pruneMembers(item: JSONObject): JSONObject {
+        fun pruneMembers(item: JSONObject): JSONObject? {
             val old = members(item)
             val next = old.filterNot(removed::contains)
             if (old.size == next.size) return item
             memberships += old.size - next.size
-            return JSONObject(item.toString()).put("members", JSONArray(next))
+            if (next.isEmpty() && (item.optBoolean("folder") || item.optString("kind") == "folder")) return null
+            return JSONObject(item.toString()).put("members", JSONArray(next)).apply {
+                optJSONObject("memberTargets")?.let { metadata -> removed.forEach { metadata.remove(it) } }
+            }
         }
         val next = rows.filterNot {
             val remove = it.optString("kind") in listOf("app", "dock") && it.optString("key") in removed
             if (remove) shortcuts++
             remove
-        }.map(::pruneMembers)
-        val nextGroups = groups.map(::pruneMembers)
+        }.mapNotNull(::pruneMembers)
+        val nextGroups = groups.mapNotNull(::pruneMembers)
         val homeChanged = next != rows
         val groupsChanged = nextGroups != groups
         if (!homeChanged && !groupsChanged) return
-        val changes = buildList {
-            if (homeChanged) add("home" to homeJson(next))
-            if (groupsChanged) add("tabs" to nextGroups.jsonArray())
-        }
-        Store.writeSections(*changes.toTypedArray())
-        if (homeChanged) applyLayout(next)
+        if (homeChanged) saveItems(next, groups = nextGroups.takeIf { groupsChanged })
+        else Store.write("tabs", nextGroups.jsonArray())
         if (groupsChanged) drawerRefresh?.invoke()
+        folderId?.let { id ->
+            val updated = (if (folderDrawer) nextGroups else next).firstOrNull { it.optString("id") == id }
+            folderDialog?.let { dialog ->
+                if (updated == null) dialog.dismiss() else displayFolder(dialog, updated, folderDrawer, folderKey)
+            }
+        }
         Diagnostics.event("Apps", "Pruned shortcuts=$shortcuts memberships=$memberships", removed.joinToString())
     }
 
@@ -880,16 +961,43 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun itemRows() = Store.array("home").objects()
-    private fun homeJson(rows: List<JSONObject>): JSONArray {
-        fillVacatedCells(layoutCache, rows, homeRows(), homeColumns(), Store.bool("fillEmptyCells", true))
-        return rows.jsonArray()
+    private fun saveItems(rows: List<JSONObject>, fillVacancies: Boolean = true,
+                          groups: List<JSONObject>? = null, preservePage: Int? = null): PageChange {
+        if (fillVacancies) {
+            val before = if (preservePage == null) layoutCache else layoutCache.filterNot { location(it, preservePage, false) }
+            fillVacatedCells(before, rows, homeRows(), homeColumns(), Store.bool("fillEmptyCells", true))
+        }
+        val stored = Store.int("pages", 1).coerceIn(1, 20)
+        // A new destination becomes persistent only after successful placement.
+        val count = committedPageCount(stored, rows.any { location(it, stored, false) })
+        val added = count > stored
+        val change = removeEmptyPages(layoutCache, rows, count, defaultPage(),
+            if (added) stored else page.coerceIn(0, count - 1), Store.bool("removeEmptyPages", true))
+        Store.writeLayout(rows.jsonArray(), groups?.jsonArray(), change.count, change.default)
+        if (added || change.deleted.isNotEmpty()) {
+            temporaryPage = false
+            pages = change.count
+            page = change.current
+            homeOrigin = null
+            readerFocus.cancel()
+        }
+        applyLayout(rows, resized = added || change.deleted.isNotEmpty())
+        if (added || change.deleted.isNotEmpty()) {
+            syncPager()
+            if (change.deleted.isNotEmpty()) handler.post {
+                announceNavigation(tr("Empty page removed", "Пустая страница удалена", "Саҳифаи холӣ нест шуд"))
+            }
+        }
+        return change
     }
 
-    private fun saveItems(rows: List<JSONObject>, fillVacancies: Boolean = true) {
-        Store.write("home", if (fillVacancies) homeJson(rows) else rows.jsonArray())
-        applyLayout(rows)
+    private fun syncPager() {
+        homePages?.updatePresentation()
+        homePager?.setCurrentItem(page, false)
+        updatePageChrome(page)
     }
-    private fun applyLayout(rows: List<JSONObject>) {
+
+    private fun applyLayout(rows: List<JSONObject>, resized: Boolean = false) {
         val previous = layoutCache
         homeRevision = Store.homeRevision
         layoutCache = rows
@@ -899,8 +1007,10 @@ class HomeActivity : BaseActivity() {
             .groupBy { it.optInt("page") }.mapValues { (_,items) -> items.map(JSONObject::toString) }
         val old = pagesOf(previous)
         val current = pagesOf(rows)
-        (old.keys + current.keys).filter { old[it] != current[it] && it in 0 until pages }
-            .forEach { homePages?.notifyItemChanged(it) }
+        if (!resized) {
+            (old.keys + current.keys).filter { old[it] != current[it] && it in 0 until pages }
+                .forEach { homePages?.notifyItemChanged(it) }
+        }
         if (previous.filter { it.optString("kind") == "dock" }.map(JSONObject::toString) !=
             rows.filter { it.optString("kind") == "dock" }.map(JSONObject::toString)) rebuildDock()
     }
@@ -963,8 +1073,7 @@ class HomeActivity : BaseActivity() {
         if (limit == pages) saveItems(existing)
         else {
             pages = limit
-            Store.change("pages" to pages)
-            Store.write("home",existing.jsonArray())
+            Store.writeLayout(existing.jsonArray(), null, pages, defaultPage())
             render()
         }
     }
@@ -1279,7 +1388,7 @@ class HomeActivity : BaseActivity() {
             id = View.generateViewId()
             isUserInputEnabled = true
             (getChildAt(0) as? RecyclerView)?.overScrollMode = View.OVER_SCROLL_NEVER
-            val source = HomePages(pages)
+            val source = HomePages()
             adapter = source
             offscreenPageLimit = if (pages <= 4) 2 else 1
             (getChildAt(0) as? RecyclerView)?.apply {
@@ -1340,7 +1449,7 @@ class HomeActivity : BaseActivity() {
                 if (homePager === pager && state == ViewPager2.SCROLL_STATE_IDLE) pager.post { flushIdle() }
             }
             override fun onPageSelected(position: Int) {
-                if (homePager !== pager) return
+                if (homePager !== pager || position !in 0 until pages) return
                 val next = position
                 val changed = page != next
                 if (changed) direction = if (next > page) 1 else -1
@@ -1353,7 +1462,9 @@ class HomeActivity : BaseActivity() {
                 if (changed) { homeOrigin = null; readerFocus.cancel() }
                 if (changed && activeDrawerDrag != null) {
                     spokenTarget = null
-                    speakDrag(pageLabel(page))
+                    speakDrag(if (temporaryPage && page == pages - 1)
+                        tr("New page, page ${page + 1} of $pages", "Новая страница, страница ${page + 1} из $pages",
+                            "Саҳифаи нав, саҳифаи ${page + 1} аз $pages") else pageLabel(page))
                 } else if (changed && !applications) announceNavigation(if (choosing != null) pageLabel(page) else homeAnnouncement())
             }
         })
@@ -1399,7 +1510,7 @@ class HomeActivity : BaseActivity() {
         var boundItems = emptyList<JSONObject>()
         var boundPresentation = -1L
     }
-    private inner class HomePages(private val count: Int) : RecyclerView.Adapter<HomePage>() {
+    private inner class HomePages : RecyclerView.Adapter<HomePage>() {
         private var presentation = 0L
         init { setHasStableIds(true) }
         override fun getItemId(position: Int) = position.toLong()
@@ -1407,7 +1518,7 @@ class HomeActivity : BaseActivity() {
             presentation++
             notifyDataSetChanged()
         }
-        override fun getItemCount() = count
+        override fun getItemCount() = pages
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = HomePage(HomeScroll().apply {
             layoutParams = RecyclerView.LayoutParams(-1,-1)
@@ -1454,7 +1565,33 @@ class HomeActivity : BaseActivity() {
         }
     }
 
+    private fun dockPages() = Store.int("dockPages", 1).coerceIn(1, 5)
+
+    private fun dockAnnouncement(): String {
+        val dockPages = dockPages()
+        return tr("Dock, page ${dockPage + 1} of $dockPages", "Док-бар, страница ${dockPage + 1} из $dockPages",
+            "Лавҳа, саҳифаи ${dockPage + 1} аз $dockPages")
+    }
+
+    private var dockNext: View? = null
+    private fun switchDock(step: Int, fromButton: Boolean = false, dragging: Boolean = false) {
+        dockPage = Math.floorMod(dockPage + step, dockPages())
+        measureIcons(SystemClock.elapsedRealtime())
+        rebuildDock()
+        warmIcons(apps)
+        if (dragging) {
+            spokenTarget = null
+            speakDrag(dockAnnouncement())
+        } else {
+            if (fromButton && screenReaderActive()) dockContainer?.let { holder ->
+                readerFocus.afterLayout(holder) { dockNext }
+            }
+            announceNavigation(dockAnnouncement())
+        }
+    }
+
     private fun rebuildDock() {
+        dockNext = null
         val holder = dockContainer ?: return
         holder.removeAllViews()
         if (Store.bool("dock",true)) renderDock(holder)
@@ -1724,7 +1861,7 @@ class HomeActivity : BaseActivity() {
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
         parent.addView(dock)
-        val dockPages = Store.int("dockPages", 1).coerceIn(1, 5)
+        val dockPages = dockPages()
         dockPage = dockPage.coerceIn(0, dockPages - 1)
         val items = layoutCache.filter { it.optString("kind") == "dock" && it.optInt("page") == dockPage }
         val columns = dockColumns()
@@ -1755,14 +1892,10 @@ class HomeActivity : BaseActivity() {
             if (Store.bool("dockSearch")) controls.addView(iconButton(R.drawable.ui_search, searchName(), homeControlColor()) { openDrawer(true) },
                 LinearLayout.LayoutParams(dp(48), dp(48)))
             if (dockPages > 1) controls.addView(iconButton(R.drawable.ui_next,
-                if (Store.bool("dockIndicator", true)) tr("Dock page ${dockPage + 1} of $dockPages", "Док-бар ${dockPage + 1} из $dockPages",
-                    "Лавҳа ${dockPage + 1} аз $dockPages")
+                if (Store.bool("dockIndicator", true)) dockAnnouncement()
                 else tr("Next dock page", "Следующая страница док-бара", "Саҳифаи навбатии лавҳа"), homeControlColor()) {
-                    dockPage = (dockPage + 1) % dockPages
-                    measureIcons(SystemClock.elapsedRealtime())
-                    rebuildDock()
-                    warmIcons(apps)
-                }, LinearLayout.LayoutParams(dp(48), dp(48)))
+                    switchDock(1, fromButton = true)
+                }.also { dockNext = it }, LinearLayout.LayoutParams(dp(48), dp(48)))
             dock.addView(controls)
         }
     }
@@ -2304,14 +2437,10 @@ class HomeActivity : BaseActivity() {
             preserveMemberTargets(folder, keys)
         }
         folder.put("members", JSONArray(keys))
-        if (groups == null) Store.write("home", homeJson(rows))
-        else {
-            if (drop.target.drawer && drop.reorder) Store.write("tabs", groups.jsonArray())
-            else Store.writeSections("home" to homeJson(rows), "tabs" to groups.jsonArray())
-            drawerRefresh?.invoke()
-        }
+        if (drop.target.drawer && drop.reorder) Store.write("tabs", destination.jsonArray())
+        else saveItems(rows, groups = groups)
+        if (groups != null) drawerRefresh?.invoke()
         if (choosing != null) finishChoosing(completed = true)
-        else if (!drop.target.drawer || !drop.reorder) applyLayout(rows)
         if (drop.reorder && activeDrawerDrag != null) reorderedFolder = folder
         if (drop.reorder && activeDrawerDrag == null && folderId == drop.target.id) {
             folderKey = key
@@ -2329,17 +2458,19 @@ class HomeActivity : BaseActivity() {
     private fun trackDropTarget(source: DrawerDrag) {
         val zone = zoneAt(dragX, dragY)
         val pager = homePager?.let(::onScreen)
-        val inPager = pager != null && dragY in pager.top until pager.bottom
+        val inPager = pager?.contains(dragX, dragY) == true
         val folder = zone?.takeIf { !it.dock && it.item?.optString("kind") == "folder" && source.key.isNotBlank() }
         // At an outer column allow hovering over the folder's center. The outer rim still turns pages.
         val overFolder = !repeatingTurn && folder != null && pager != null && dragX in (pager.left + dp(26)) until (pager.right - dp(26))
         val step = if (inPager && pager != null && !overFolder)
-            dragPageStep(dragX - pager.left, pager.width(), dp(60), page, pages) else 0
+            dragPageStep(dragX - pager.left, pager.width(), dp(60), page,
+                if (page == pages - 1 && dragX >= pager.right - dp(60) && canExtend(source)) pages + 1 else pages) else 0
         if (step != drawerDragEdge) {
             clearDrawerDragEdge()
             drawerDragEdge = step
             if (step != 0) handler.postDelayed(turnDrawerDragPage, 375L)
         }
+        setDockEdge(currentDockEdge())
         val hover = if (step == 0 && !swiping()) folder else null
         if (hoverZone != hover) {
             cancelHover()
@@ -2387,6 +2518,7 @@ class HomeActivity : BaseActivity() {
                 trackDropTarget(source)
             }
             DragEvent.ACTION_DRAG_EXITED -> {
+                clearDrawerDragEdge()
                 // EXITED has no coordinates. Do not mistake a brief excursion for a desktop target.
                 cancelHover()
                 folderPanel?.pause()
@@ -2399,6 +2531,13 @@ class HomeActivity : BaseActivity() {
                 hiddenSource = null
                 clearDrawerDragEdge()
                 activeDrawerDrag = null
+                if (temporaryPage) {
+                    temporaryPage = false
+                    pages = Store.int("pages", 1).coerceIn(1, 20)
+                    page = page.coerceIn(0, pages - 1)
+                    syncPager()
+                }
+                handler.post { flushIdle() }
                 spokenTarget = null
                 dragReader = false
                 contentDrag = false
@@ -2419,6 +2558,7 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun clearDrawerDragEdge() {
+        setDockEdge(0)
         handler.removeCallbacks(turnDrawerDragPage)
         repeatingTurn = false
         drawerDragEdge = 0
@@ -2522,7 +2662,6 @@ class HomeActivity : BaseActivity() {
         val oldPage = from?.optInt("page")
         val oldDock = from?.optString("kind") == "dock"
         val oldCell = from?.let { origin?.cell(it) }
-        val at = coordinates(zone)
         val snapshot = layoutCache
         var committed = false
         fun complete(message: String) {
@@ -2531,17 +2670,13 @@ class HomeActivity : BaseActivity() {
                 return
             }
             val member = source.member
-            if (member?.drawer == true) {
-                val groups = tabs().toMutableList()
-                if (!member.detach(groups, key)) return
-                Store.writeSections("home" to homeJson(rows), "tabs" to groups.jsonArray())
-                drawerRefresh?.invoke()
-            } else {
-                if (member != null && !member.detach(rows, key)) return
-                Store.write("home", homeJson(rows))
-            }
+            val groups = if (member?.drawer == true) tabs().toMutableList() else null
+            if (member != null && !member.detach(groups ?: rows, key)) return
+            val change = saveItems(rows, groups = groups)
+            if (groups != null) drawerRefresh?.invoke()
             committed = true
-            if (choosing == null) applyLayout(rows) else finishChoosing(completed = true)
+            if (choosing != null) finishChoosing(completed = true)
+            val at = coordinates(if (zone.dock) zone else zone.copy(page = change.index(zone.page)))
             handler.post { feedback("$message. $at") }
         }
         fun group(folder: JSONObject) {
@@ -3005,6 +3140,7 @@ class HomeActivity : BaseActivity() {
         val label = tr("Delete this page and its items?", "Удалить страницу и размещённые на ней элементы?", "Ин саҳифа ва унсурҳои онро ҳазф мекунед?")
         AlertDialog.Builder(this).setMessage(label).setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(android.R.string.ok) { _, _ ->
+                if (pages <= 1) return@setPositiveButton
                 val rows = itemRows()
                 rows.filter { it.optInt("page") == page && it.optString("kind") == "widget" }.forEach { widget ->
                     widget.optInt("widgetId", -1).takeIf { it != -1 }?.let(host::deleteAppWidgetId)
@@ -3013,9 +3149,8 @@ class HomeActivity : BaseActivity() {
                 remaining.filter { it.optString("kind") != "dock" && it.optInt("page") > page }.forEach { it.put("page", it.optInt("page") - 1) }
                 val default = defaultPage()
                 pages--
-                Store.change("pages" to pages, "defaultPage" to defaultAfterDeletion(default, page, pages))
+                Store.writeLayout(remaining.jsonArray(), null, pages, defaultAfterDeletion(default, page, pages))
                 page = page.coerceAtMost(pages - 1)
-                Store.write("home", remaining.jsonArray())
                 render()
             }.show()
     }
@@ -3063,9 +3198,9 @@ class HomeActivity : BaseActivity() {
         feedback(text)
     }
 
-    private fun addItem(key: String, dock: Boolean = false): Boolean {
+    private fun addItem(key: String, dock: Boolean = false, destination: Int = page): Boolean {
         if (locked()) return false
-        val target = if (dock) dockPage else page.coerceAtLeast(0)
+        val target = if (dock) dockPage else destination.coerceAtLeast(0)
         val all = itemRows()
         if (!available(all, key, target, dock)) return false
         val kind = when {
@@ -3119,7 +3254,7 @@ class HomeActivity : BaseActivity() {
                 }
                 saveItems(rows.filterNot { it.optString("id") in sources } + folder)
                 if (initial.isEmpty()) editMembers(folder) { saveGroup(it, false) }
-                else feedback(tr("Folder $name created","Создана папка «$name»","Ҷузвдони «$name» сохта шуд") + ", " + pageLabel(targetPage))
+                else feedback(tr("Folder $name created","Создана папка «$name»","Ҷузвдони «$name» сохта шуд") + ", " + pageLabel(folder.getInt("page")))
             }
         }
     }
@@ -3538,19 +3673,20 @@ class HomeActivity : BaseActivity() {
         handler.post { feedback(tr("$name removed from folder", "«$name» убрано из папки", "«$name» аз ҷузвдон бардошта шуд")) }
     }
 
-    private fun moveMemberToHome(member: FolderMember, key: String) {
+    private fun moveMemberToHome(member: FolderMember, key: String, target: Int) {
         if (locked()) return
-        if (focusMode()) {
+        if (focusMode() && target < pages) {
+            page = target
             startChoosing(key, null, member)
             return
         }
-        val grid = CellMap(layoutCache.filter { location(it, page, false) }, homeRows(), homeColumns())
+        val grid = CellMap(layoutCache.filter { location(it, target, false) }, homeRows(), homeColumns())
         val free = grid.vacancy()
         if (free == null) {
             feedback(tr("No free cell", "Нет свободной ячейки", "Хонаи холӣ нест"))
             return
         }
-        if (place(DrawerDrag(key, member = member), DrawerDropZone(page, false, null, free))) {
+        if (place(DrawerDrag(key, member = member), DrawerDropZone(target, false, null, free))) {
             folderDialog?.dismiss()
             if (applications) showHome(false)
         }
@@ -3564,11 +3700,18 @@ class HomeActivity : BaseActivity() {
                 if (group != null) chooseFolderPosition(DrawerDrag(key, member = member), group, member.drawer)
             },
             menuItem("removeMember") { removeMember(member, key) },
-            menuItem("extract") { moveMemberToHome(member, key) }
+            menuItem("extract") {
+                chooseHomePage(menuLabel("extract"), page) { moveMemberToHome(member, key, it) }
+            }
         )
         if (item == null) return listOf(
             menuItem("place") {
-                if (focusMode()) startChoosing(key,null) else { addItem(key); Unit }
+                chooseHomePage(tr("Add to page…", "Добавить на страницу…", "Илова ба саҳифа…"), page) { target ->
+                    if (focusMode() && target < pages) {
+                        page = target
+                        startChoosing(key, null)
+                    } else if (addItem(key, destination = target) && applications) showHome(false)
+                }
             },
             menuItem("addFolder") { chooseHomeFolder(key) },
             menuItem("addDock") { addItem(key, true); Unit }
@@ -3579,7 +3722,7 @@ class HomeActivity : BaseActivity() {
         )
         if (focusMode()) options.add(0, menuItem("move") { startChoosing(key,item) })
         if (item.optString("kind") == "dock") {
-            options += menuItem("toHome") { move(item, page.coerceAtLeast(0)); Unit }
+            options += menuItem("toHome") { pickPage(item) }
             val count = Store.int("dockPages", 1).coerceIn(1, 5)
             if (count > 1) options += menuItem("dockPage") {
                 choose(tr("Dock page", "Страница док-бара", "Саҳифаи лавҳа"), (1..count).map { tr("Page $it", "Страница $it", "Саҳифаи $it") },
@@ -3629,7 +3772,8 @@ class HomeActivity : BaseActivity() {
         if (app.info.user == Process.myUserHandle() &&
             (app.info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) == 0) {
             result += menuItem("uninstall") {
-                openSystem(Intent(Intent.ACTION_DELETE, Uri.parse("package:$name")))
+                pendingUninstallPackage = name
+                if (!openSystem(Intent(Intent.ACTION_DELETE, Uri.parse("package:$name")))) pendingUninstallPackage = null
                 Unit
             }
         }
@@ -3787,13 +3931,23 @@ class HomeActivity : BaseActivity() {
             .onFailure { openSystem(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
     }
 
+    private fun chooseHomePage(title: String, current: Int, action: (Int) -> Unit) {
+        val options = (0 until pages).map(::pageLabel).toMutableList()
+        if (pages < 20) options.add(tr("New page", "Новая страница", "Саҳифаи нав"))
+        val revision = Store.homeRevision
+        choose(title, options, current) { index ->
+            if (revision == Store.homeRevision && index <= pages) action(index)
+            else feedback(tr("Layout changed. Try again", "Разметка изменилась. Повторите попытку", "Тарҳ тағйир ёфт. Бори дигар кӯшиш кунед"))
+        }
+    }
+
     private fun pickPage(item: JSONObject) {
-        choose(tr("Move to a page", "Переместить на страницу", "Кӯчондан ба саҳифа"),
-            (1..pages).map { tr("Page $it", "Страница $it", "Саҳифаи $it") }, if (item.optString("kind") == "dock") -1 else item.optInt("page")) { move(item, it) }
+        chooseHomePage(tr("Move to a page", "Переместить на страницу", "Кӯчондан ба саҳифа"),
+            if (item.optString("kind") == "dock") -1 else item.optInt("page")) { move(item, it) }
     }
 
     private fun move(item: JSONObject, target: Int, dock: Boolean = false, before: String? = null): Boolean {
-        val limit = if (dock) Store.int("dockPages", 1).coerceIn(1, 5) else pages
+        val limit = if (dock) dockPages() else minOf(20, pages + 1)
         if (locked() || target !in 0 until limit) return false
         val all = itemRows()
         val id = item.optString("id")
@@ -3841,7 +3995,7 @@ class HomeActivity : BaseActivity() {
         val place = rows.indexOfFirst { before != null && it.optString("id") == before }
         rows.add(if (place < 0) rows.size else place, updated)
         saveItems(rows)
-        placementFeedback(itemLabel(source), target, dock, moving = true)
+        placementFeedback(itemLabel(source), updated.getInt("page"), dock, moving = true)
         return true
     }
 
@@ -3907,13 +4061,15 @@ class HomeActivity : BaseActivity() {
             }.apply { setPadding(dp(12), 0, dp(12), 0) })
         }
         if (member != null) {
-            action(menuLabel("extract")) { commitGroup(GroupTarget.Page(page)) }
+            action(menuLabel("extract")) {
+                chooseHomePage(menuLabel("extract"), page) { commitGroup(GroupTarget.Page(it)) }
+            }
             action(menuLabel("removeMember")) { commitGroup(GroupTarget.Remove) }
         } else {
             val toPage = if (drawer) tr("Add to page…", "Добавить на страницу…", "Илова ба саҳифа…")
                 else tr("Move to page…", "Переместить на страницу…", "Кӯчондан ба саҳифа…")
             action(toPage) {
-                choose(toPage, (0 until pages).map(::pageLabel), page) { commitGroup(GroupTarget.Page(it)) }
+                chooseHomePage(toPage, page) { commitGroup(GroupTarget.Page(it)) }
             }
             action(menuLabel(if (drawer) "addFolder" else "putFolder") + "…") { groupFolderMenu(group) }
             if (drawer) action(tr("Hide selected", "Скрыть выбранные", "Пинҳон кардани интихобшудаҳо")) {
@@ -3991,12 +4147,17 @@ class HomeActivity : BaseActivity() {
             })
             return false
         }
+        // Preserve exact destinations when extracting the last members of a folder.
+        val preserve = (target as? GroupTarget.Page)?.takeIf { !it.dock && group.member != null }?.page
+        val groups = edit.groups.takeIf { group.member?.drawer == true }
+        val change = saveItems(edit.home, groups = groups, preservePage = preserve)
+        if (groups != null) drawerRefresh?.invoke()
         val n = group.items.size
         val result = when (target) {
             GroupTarget.Remove -> if (group.member != null) tr("Removed from folder: $n", "Убрано из папки: $n", "Аз ҷузвдон бардошта шуд: $n")
                 else tr("Shortcuts removed: $n", "Убрано ярлыков: $n", "Миёнабурҳо ҳазф шуданд: $n")
             is GroupTarget.Page -> {
-                val at = if (target.dock) tr("Dock", "Док-бар", "Лавҳаи поён") else pageLabel(target.page)
+                val at = if (target.dock) tr("Dock", "Док-бар", "Лавҳаи поён") else pageLabel(change.index(target.page))
                 tr("Placed: $n. $at", "Размещено: $n. $at", "Ҷойгир шуд: $n. $at")
             }
             is GroupTarget.Folder -> {
@@ -4012,23 +4173,11 @@ class HomeActivity : BaseActivity() {
                     "Ҷузвдони «$name» сохта шуд. Илова шуд: $n. $at")
             }
         }
-        // During extraction the last member can remove the source folder on the
-        // destination page. Keep the exact drop cells, compact only other pages.
-        val home = if (target is GroupTarget.Page && !target.dock && group.member != null) {
-            fillVacatedCells(layoutCache.filterNot { location(it, target.page, false) }, edit.home,
-                homeRows(), homeColumns(), Store.bool("fillEmptyCells", true))
-            edit.home.jsonArray()
-        } else homeJson(edit.home)
-        if (group.member?.drawer == true) {
-            Store.writeSections("home" to home, "tabs" to edit.groups.jsonArray())
-            drawerRefresh?.invoke()
-        } else Store.write("home", home)
         endSelection()
-        applyLayout(edit.home)
         if (group.member != null && activeDrawerDrag == null) {
             folderDialog?.dismiss()
-            if (target is GroupTarget.Page && applications) showHome(false)
         }
+        if (target is GroupTarget.Page && applications && activeDrawerDrag == null) showHome(false)
         handler.post { feedback(result) }
         return true
     }
@@ -4114,7 +4263,7 @@ class HomeActivity : BaseActivity() {
                         abs(event.rawY - startY) + abs(event.rawX - startX) > dp(14)) {
                         val owner = if (source.member != null) touched else launcherMount ?: return@setOnTouchListener false
                         activeDrawerDrag = source
-                        dragReader = readerOwnsGesture
+                        dragReader = readerOwnsGesture || screenReaderActive()
                         dragX = event.rawX.toInt()
                         dragY = event.rawY.toInt()
                         contentDrag = true
@@ -4904,14 +5053,11 @@ class HomeActivity : BaseActivity() {
                             // scroll gestures relayed by the accessibility service.
                             return super.dispatchTouchEvent(event)
                         }
-                        val totalDockPages = Store.int("dockPages", 1).coerceIn(1, 5)
+                        val totalDockPages = dockPages()
                         if (totalDockPages > 1 && dockContainer?.getGlobalVisibleRect(area) == true &&
                             area.contains(gestureStartX.toInt(), gestureStartY.toInt())) {
                             cancelTouch(event)
-                            dockPage = Math.floorMod(dockPage + if (x > 0) -1 else 1, totalDockPages)
-                            measureIcons(SystemClock.elapsedRealtime())
-                            rebuildDock()
-                            warmIcons(apps)
+                            switchDock(if (x > 0) -1 else 1)
                             return true
                         }
                     }

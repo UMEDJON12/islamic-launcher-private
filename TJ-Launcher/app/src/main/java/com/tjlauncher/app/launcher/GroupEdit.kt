@@ -74,6 +74,8 @@ internal class GroupEdit(
         when (target) {
             GroupTarget.Remove -> Unit
             is GroupTarget.Page -> {
+                // The page after the last one is provisional until all shortcuts fit.
+                if (!target.dock && target.page !in 0..minOf(pages, 19)) return GroupError.CHANGED
                 val map = grid(target.page, target.dock)
                 if (map.items.any { it.optString("key") in keys }) return GroupError.DUPLICATE
                 map.pin()

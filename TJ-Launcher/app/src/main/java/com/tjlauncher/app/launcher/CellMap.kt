@@ -133,3 +133,32 @@ internal fun fillVacatedCells(
 
 internal fun defaultAfterDeletion(old: Int, removed: Int, remaining: Int) =
     (if (old > removed) old - 1 else old).coerceIn(0, remaining - 1)
+
+internal data class PageChange(val count: Int, val default: Int, val current: Int, val deleted: List<Int>) {
+    fun index(old: Int) = (old - deleted.count { it < old }).coerceIn(0, count - 1)
+}
+
+/** Only pages that lost their last desktop item in this edit are candidates.
+ * Built-in clocks are widget rows. Dock page numbers are independent. */
+internal fun removeEmptyPages(
+    before: List<JSONObject>, after: List<JSONObject>, count: Int, default: Int, current: Int,
+    enabled: Boolean
+): PageChange {
+    fun occupied(items: List<JSONObject>) = items.asSequence().filter { it.optString("kind") != "dock" }
+        .map { it.optInt("page") }.toSet()
+    val deleted = if (!enabled) emptyList() else (occupied(before) - occupied(after))
+        .filter { it in 0 until count }.sortedDescending().take(count - 1)
+    var remaining = count
+    var home = default
+    var visible = current
+    for (removed in deleted) {
+        remaining--
+        home = defaultAfterDeletion(home, removed, remaining)
+        visible = defaultAfterDeletion(visible, removed, remaining)
+    }
+    val change = PageChange(remaining, home, visible, deleted)
+    if (deleted.isNotEmpty()) after.filter { it.optString("kind") != "dock" }.forEach {
+        it.put("page", change.index(it.optInt("page")))
+    }
+    return change
+}

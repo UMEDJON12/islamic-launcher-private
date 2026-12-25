@@ -130,7 +130,7 @@ object Store {
 
     private val profiles = setOf("home", "tabs", "layoutProfiles")
     private val layoutKeys = MenuKind.entries.map { it.preference }.toSet() + setOf(
-        "pages","defaultPage","homeColumns","homeRows","margin","homeLocked","fillEmptyCells","keepPage","rotate","wallpaper","wallpaperScroll","wallpaperShade",
+        "pages","defaultPage","homeColumns","homeRows","margin","homeLocked","fillEmptyCells","removeEmptyPages","keepPage","rotate","wallpaper","wallpaperScroll","wallpaperShade",
         "darkBars","immersion","effect","animation","pageSpeed","launchAnimation","fullWidgets","clockScale","readerPlacement","doubleTapEmptyLock","folderTitles","folderCorner",
         "homeSearch","screenSearchBar",
         "widgetActionsButton","widgetResizeMode","dockColumns","dock","dockLabels","dockRows","dockPages","dockHeight","dockCorner","dockOpacity","dockColor","dockShadow","dockIndicator","dockSearch","dockDrawer",
@@ -144,6 +144,16 @@ object Store {
 
     @Synchronized fun writeSections(vararg sections: Pair<String, JSONArray>) {
         persist(sections.map { (name, entries) -> Section(name, entries.toString()) })
+    }
+
+    @Synchronized fun writeLayout(home: JSONArray, tabs: JSONArray?, pages: Int, defaultPage: Int) {
+        val rows = mutableListOf(Section("home", home.toString()))
+        if (tabs != null) rows.add(Section("tabs", tabs.toString()))
+        if (pages != int("pages", 1) || defaultPage != int("defaultPage", 0)) {
+            val updated = settings().put("pages", pages).put("defaultPage", defaultPage)
+            rows.add(Section(CONFIG, updated.toString()))
+        }
+        persist(rows)
     }
 
     fun backup(layoutOnly: Boolean = false): JSONObject {

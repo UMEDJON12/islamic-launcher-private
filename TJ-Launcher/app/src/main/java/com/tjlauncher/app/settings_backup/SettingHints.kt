@@ -109,6 +109,9 @@ internal fun Context.explanation(key: String): String = when (key) {
     "doubleTapEmptyLock" -> tr("Double-tap an empty cell to lock the phone. Screen readers can focus these cells.",
         "Двойное нажатие на свободную ячейку блокирует телефон. Скринридер сможет выбирать пустые ячейки.",
         "Ду ламс ба хонаи холӣ телефонро қулф мекунад. Экранхон метавонад хонаҳои холиро интихоб кунад.")
+    "removeEmptyPages" -> tr("Moving or removing the last item deletes the empty page. The only remaining page is always kept.",
+        "После переноса или удаления последнего элемента пустая страница удаляется. Единственная страница всегда сохраняется.",
+        "Пас аз кӯчондан ё нест кардани унсури охирин саҳифаи холӣ нест мешавад. Саҳифаи ягона ҳамеша нигоҳ дошта мешавад.")
     "fillEmptyCells" -> tr("When a shortcut leaves this page, the icons and folders after it move up to fill the gap. Widgets stay in place.",
         "Если убрать ярлык со страницы, следующие значки и папки займут свободные ячейки. Виджеты останутся на месте.",
         "Агар миёнабурро аз саҳифа бардоред, нишонаҳо ва ҷузвдонҳои баъдӣ хонаҳои холиро пур мекунанд. Виҷетҳо дар ҷойи худ мемонанд.")
