@@ -91,6 +91,7 @@ class SettingsActivity : BaseActivity() {
     private var settingsScroll: ScrollView? = null
 
     private fun render() {
+        clearGestureRows()
         renderedPage?.let { old ->
             settingsScroll?.let { scrollPositions[old] = it.scrollY }
             lastSettingTitle?.let { selectedRows[old] = it }
@@ -580,13 +581,111 @@ class SettingsActivity : BaseActivity() {
         }
     }
 
-    private fun installedActions(): List<Pair<String,String>> {
-        val users = getSystemService(UserManager::class.java)
-        val api = getSystemService(android.content.pm.LauncherApps::class.java)
-        return users.userProfiles.flatMap { user -> runCatching { api.getActivityList(null, user) }.getOrDefault(emptyList()) }
-            .filter { it.applicationInfo.packageName != packageName }
-            .map { "app:${users.getSerialNumberForUser(it.user)}:${it.componentName.flattenToShortString()}" to it.label.toString() }
-            .sortedBy { it.second }
+    private val appWorker = Executors.newSingleThreadExecutor()
+    private var loadingApps = false
+    private var gestureApps: List<GestureAction>? = null
+    private val appNames = mutableMapOf<String, String>()
+    private val pendingLabels = mutableMapOf<String, MutableList<() -> Unit>>()
+    private var waitingDialog: AlertDialog? = null
+    private var whenReady: ((List<GestureAction>) -> Unit)? = null
+
+    private fun clearGestureRows() {
+        pendingLabels.clear()
+        whenReady = null
+        waitingDialog?.dismiss()
+        waitingDialog = null
+    }
+
+    override fun onDestroy() {
+        clearGestureRows()
+        appWorker.shutdownNow()
+        gestureApps = null
+        appNames.clear()
+        readerFocus.cancel()
+        super.onDestroy()
+    }
+
+    private fun loadGestureApps() {
+        if (loadingApps || gestureApps != null) return
+        loadingApps = true
+        val assigned = pendingLabels.keys.toSet()
+        val locale = resources.configuration.locales[0]
+        appWorker.execute {
+            val apps = runCatching {
+                applicationContext.installedActions(assigned, locale) { id, name ->
+                    handler.post {
+                        if (!isDestroyed && !isFinishing) {
+                            appNames[id] = name
+                            pendingLabels.remove(id)?.forEach { it() }
+                        }
+                    }
+                }
+            }.onFailure { Diagnostics.failure("Gesture apps", it) }.getOrDefault(emptyList())
+            handler.post {
+                if (isDestroyed || isFinishing) return@post
+                loadingApps = false
+                gestureApps = apps
+                appNames.putAll(apps)
+                pendingLabels.values.flatten().forEach { it() }
+                pendingLabels.clear()
+                val show = whenReady
+                whenReady = null
+                if (waitingDialog?.isShowing == true) {
+                    waitingDialog?.dismiss()
+                    show?.invoke(apps)
+                }
+                waitingDialog = null
+            }
+        }
+    }
+
+    private fun withGestureApps(show: (List<GestureAction>) -> Unit) {
+        fun display(apps: List<GestureAction>) {
+            if (apps.isEmpty()) feedback(tr("No apps available", "Нет доступных приложений", "Барномаи дастрас нест"))
+            else show(apps)
+        }
+        gestureApps?.let { display(it); return }
+        whenReady = ::display
+        waitingDialog = AlertDialog.Builder(this)
+            .setMessage(tr("Loading apps…", "Загрузка приложений…", "Боркунии барномаҳо…"))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener { if (waitingDialog === it) { waitingDialog = null; whenReady = null } }
+            .show()
+    }
+
+    private fun LinearLayout.gestureChoice(title: String, key: String, actions: List<GestureAction>, reader: Boolean) {
+        val preference = "gesture_$key"
+        var current = Store.text(preference, if (key == "up1" || key == "up2") "drawer" else "")
+        val openApp = tr("Open app…", "Открыть приложение…", "Кушодани барнома…")
+        val suffix = if (reader && key in setOf("up1", "down1", "double"))
+            tr(" (without screen reader)", " (без скринридера)", " (бе экранхон)") else ""
+        fun menu() = GestureMenu(actions, openApp, current, appNames[current])
+        lateinit var update: (String) -> Unit
+        fun select(id: String) {
+            if (current != id) {
+                save(preference, id)
+                current = id
+                update(menu().value + suffix)
+            }
+            if (reader) readerFocus.afterLayout(this) { findViewWithTag<View>(title) }
+        }
+        update = settingRow(title, explanation(preference), menu().value + suffix) {
+            val choices = menu()
+            choose(title, choices.options, choices.selected) { index ->
+                val action = choices.actionAt(index)
+                if (action != null) select(action)
+                else withGestureApps { apps ->
+                    val picker = GestureAppPicker(apps, current)
+                    choose(openApp, picker.options, picker.selected) { select(picker.actionAt(it)) }
+                }
+            }
+        }
+        if (current.startsWith("app:") && current !in appNames && gestureApps == null) {
+            val assigned = current
+            pendingLabels.getOrPut(assigned) { mutableListOf() }.add {
+                if (current == assigned) update(menu().value + suffix)
+            }
+        }
     }
 
     private fun menusTitle() = tr("Context menus", "Контекстные меню", "Менюҳои матнӣ")
@@ -680,30 +779,33 @@ class SettingsActivity : BaseActivity() {
             "quick" to tr("Quick settings", "Быстрые настройки", "Танзимоти зуд"),
             "lock" to tr("Lock screen", "Заблокировать экран", "Қулфи экран"),
             "screenSearch" to ScreenSearch.label(this@SettingsActivity))
-        val apps = installedActions()
-        input.forEach { (key, label) -> choice(label, "gesture_$key", actions + apps, if (key in listOf("up1", "up2")) "drawer" else "") }
+        val reader = hasScreenReader()
+        input.forEach { (key, label) -> gestureChoice(label, key, actions, reader) }
+        loadGestureApps()
         settingRow(tr("Choose the default digital assistant", "Выбрать цифровой помощник по умолчанию",
             "Интихоби ёвари рақамии пешфарз"), explanation("defaultAssist")) {
             openSystem(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
         }
         val options = listOf(0, 1, 3, 5, 10, 30)
         val title = tr("Lock again after, minutes", "Повторная блокировка приложения, мин", "Қулфи дубора, дақиқа")
-        settingRow(title, explanation("lockTimeout"), Store.int("lockTimeout", 0).toString()) {
+        lateinit var updateTimeout: (String) -> Unit
+        updateTimeout = settingRow(title, explanation("lockTimeout"), Store.int("lockTimeout", 0).toString()) {
             choose(title, options.map(Int::toString), options.indexOf(Store.int("lockTimeout", 0))) {
                 val timeout = options[it]
-                authorize { save("lockTimeout", timeout); render() }
+                authorize { save("lockTimeout", timeout); updateTimeout(timeout.toString()) }
             }
         }
         settingRow(tr("Protected apps", "Заблокированные приложения", "Барномаҳои қулфшуда"), explanation("protectedApps")) {
-            val installed = installedActions().distinctBy { it.first }
-            val keys = installed.map { "lock_" + it.first.removePrefix("app:") }
-            val checked = BooleanArray(keys.size) { Store.bool(keys[it]) }
-            AlertDialog.Builder(this@SettingsActivity)
-                .setTitle(tr("Protected apps", "Заблокированные приложения", "Барномаҳои қулфшуда"))
-                .setMultiChoiceItems(installed.map { it.second }.toTypedArray(), checked) { _, index, enabled -> checked[index] = enabled }
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok) { _, _ -> authorize(true) { Store.change(*keys.mapIndexed { i, key -> key to checked[i] }.toTypedArray()) } }
-                .show()
+            withGestureApps { installed ->
+                val keys = installed.map { "lock_" + it.first.removePrefix("app:") }
+                val checked = BooleanArray(keys.size) { Store.bool(keys[it]) }
+                AlertDialog.Builder(this@SettingsActivity)
+                    .setTitle(tr("Protected apps", "Заблокированные приложения", "Барномаҳои қулфшуда"))
+                    .setMultiChoiceItems(installed.map { it.second }.toTypedArray(), checked) { _, index, enabled -> checked[index] = enabled }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> authorize(true) { Store.change(*keys.mapIndexed { i, key -> key to checked[i] }.toTypedArray()) } }
+                    .show()
+            }
         }
         note(tr("App lock applies to launches from this launcher.", "Блокировка действует при запуске из этого лаунчера.",
             "Қулфи барнома ҳангоми оғоз аз ҳамин лаунчер амал мекунад."))

@@ -59,8 +59,6 @@ class HomeActivity : BaseActivity() {
     private var refreshRunning = false
     private var refreshAgain = false
     private val confirmedRemovals = mutableSetOf<Pair<String, UserHandle>>()
-    private var pendingUninstallPackage: String? = null
-    private val recheckUninstall = Runnable { checkUninstall(retry = false) }
     private val changedPackages = mutableSetOf<Pair<String, UserHandle>>()
     private var iconRevision = -1L
     private val handler = Handler(Looper.getMainLooper())
@@ -316,8 +314,9 @@ class HomeActivity : BaseActivity() {
     private var drawerDragging = false
     private var lastTap = 0L
     private val unlockUntil = mutableMapOf<String, Long>()
-    private val callback = object : LauncherApps.Callback() {
+    private val callback: LauncherApps.Callback = object : LauncherApps.Callback() {
         override fun onPackageRemoved(packageName: String, user: UserHandle) {
+            uninstallChecks.onPackageRemoved(packageName to user)
             confirmedRemovals.add(packageName to user)
             packagesChanged(listOf(packageName), user)
         }
@@ -399,16 +398,12 @@ class HomeActivity : BaseActivity() {
         super.onStop()
     }
 
-    private fun checkUninstall(retry: Boolean) {
-        val name = pendingUninstallPackage ?: return
-        handler.removeCallbacks(recheckUninstall)
-        val user = Process.myUserHandle()
-        val missing = packageMissing(name, user)
-        if (missing) confirmedRemovals.add(name to user)
-        if (retry && !missing) handler.postDelayed(recheckUninstall, 400L)
-        else pendingUninstallPackage = null
-        reload()
-    }
+    private val uninstallChecks = UninstallChecks<UserHandle>(
+        schedule = { task, delay -> handler.postDelayed(task, delay) },
+        cancel = { task -> handler.removeCallbacks(task) },
+        missing = ::packageMissing,
+        confirmed = { (name, user) -> callback.onPackageRemoved(name, user) }
+    )
 
     override fun onResume() {
         val resumed = SystemClock.elapsedRealtime()
@@ -441,8 +436,8 @@ class HomeActivity : BaseActivity() {
         }
         if (displayedBadges !== LauncherNotifications.badges) refreshBadges()
         // BaseActivity.onResume recreates this activity when the language changes.
-        if (pendingUninstallPackage != null) checkUninstall(retry = true)
-        else if (!inventoryLoaded && !refreshRunning && !reloadDue) reload()
+        uninstallChecks.onResume()
+        if (!inventoryLoaded && !refreshRunning && !reloadDue) reload()
         if (Diagnostics.enabled) launcherMount?.let {
             measureFrame(it, "Resume page=$page", resumed)
             if (inventoryLoaded && !applications && readyWatch == null) measureIcons(resumed)
@@ -545,7 +540,7 @@ class HomeActivity : BaseActivity() {
         activeDrawerDrag = null
         pagerAnimation?.cancel()
         unregisterReceiver(profileChanges)
-        handler.removeCallbacks(recheckUninstall)
+        uninstallChecks.clear()
         appsApi.unregisterCallback(callback)
         executor.shutdownNow()
         warmSession.incrementAndGet()
@@ -3769,11 +3764,12 @@ class HomeActivity : BaseActivity() {
         }
         result += menuItem("shareApk") { exportApp(app, true) }
         result += menuItem("saveApk") { exportApp(app, false) }
-        if (app.info.user == Process.myUserHandle() &&
-            (app.info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) == 0) {
+        if ((app.info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) == 0) {
             result += menuItem("uninstall") {
-                pendingUninstallPackage = name
-                if (!openSystem(Intent(Intent.ACTION_DELETE, Uri.parse("package:$name")))) pendingUninstallPackage = null
+                val user = app.info.user
+                uninstallChecks.begin(name to user)
+                val delete = Intent(Intent.ACTION_DELETE, Uri.parse("package:$name")).putExtra(Intent.EXTRA_USER, user)
+                if (!openSystem(delete)) uninstallChecks.clear()
                 Unit
             }
         }
@@ -4845,10 +4841,8 @@ class HomeActivity : BaseActivity() {
             performLauncherAction(action)
     }
 
-    private fun gesture(key: String) {
+    private fun gesture(key: String, action: String = Store.text("gesture_$key")) {
         Diagnostics.event("Gesture", "Launcher gesture $key")
-        val fallback = if (key in listOf("up1", "up2")) "drawer" else ""
-        val action = Store.text("gesture_$key", fallback)
         if (action.isEmpty()) return
         if (Store.bool("gestureVibration")) root?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         performLauncherAction(action)
@@ -4976,7 +4970,7 @@ class HomeActivity : BaseActivity() {
                 registerPosition(event, true)
                 val bounds = android.graphics.Rect()
                 val desk = root?.getGlobalVisibleRect(bounds) == true
-                gestureFromBottom = desk && gestureStartY >= bounds.bottom - dp(135)
+                gestureFromBottom = desk && gestureStartY >= bounds.bottom - dp(if (Store.bool("dock", true)) 135 else 24)
                 val list = if (applications) drawerList else null
                 drawerAtTop = list != null && !list.canScrollVertically(-1) &&
                     list.getGlobalVisibleRect(bounds) && bounds.contains(event.rawX.toInt(), event.rawY.toInt())
@@ -5026,20 +5020,14 @@ class HomeActivity : BaseActivity() {
                 if (!contentDrag && vertical) {
                     val list = (homePager?.getChildAt(0) as? RecyclerView)
                     val scroll = list?.findViewHolderForAdapterPosition(page)?.itemView
-                    if (scroll != null && onScreen(scroll)?.contains(gestureStartX.toInt(),gestureStartY.toInt()) == true &&
-                        (scroll.canScrollVertically(1) || scroll.canScrollVertically(-1))) return super.dispatchTouchEvent(event)
-                    // Touch exploration can relay a physical two-finger drag as one pointer.
-                    val fingers = if (readerOwnsGesture) 2 else pointers.coerceIn(1, 2)
-                    val key = (if (y < 0) "up" else "down") + fingers
-                    val fallback = if (y < 0) "drawer" else ""
-                    if (y < 0 && gestureFromBottom) {
+                    val scrollable = scroll != null && onScreen(scroll)?.contains(gestureStartX.toInt(), gestureStartY.toInt()) == true &&
+                        (scroll.canScrollVertically(1) || scroll.canScrollVertically(-1))
+                    val key = verticalGestureKey(y < 0, readerOwnsGesture, pointers)
+                    val assigned = Store.text("gesture_$key", if (y < 0) "drawer" else "")
+                    val action = verticalGestureAction(key, assigned, gestureFromBottom, scrollable)
+                    if (action.isNotBlank()) {
                         cancelTouch(event)
-                        openDrawer(false)
-                        return true
-                    }
-                    if (Store.text("gesture_$key", fallback).isNotBlank()) {
-                        cancelTouch(event)
-                        gesture(key)
+                        gesture(key, action)
                         return true
                     }
                 }

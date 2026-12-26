@@ -319,7 +319,19 @@ internal fun Context.explanation(key: String): String = when (key) {
     "gesture_back" -> tr("Choose an action or app for Back on the default home page. On other pages, Back returns you to that page first.",
         "Выберите действие или приложение для кнопки «Назад» на главной странице. С другой страницы кнопка сначала вернёт вас на главную.",
         "Барои тугмаи «Бозгашт» дар саҳифаи асосӣ амал ё барнома интихоб кунед. Дар саҳифаҳои дигар ин тугма аввал шуморо ба саҳифаи асосӣ бармегардонад.")
-    "gesture_up1", "gesture_down1", "gesture_up2", "gesture_down2", "gesture_double", "gesture_tap2", "gesture_home" ->
+    "gesture_up1" -> tr("TalkBack and Jieshuo use this gesture. Assign the action to Swipe up with two fingers instead.",
+        "TalkBack и Jieshuo перехватывают этот жест. Назначьте действие на «Свайп вверх двумя пальцами».",
+        "TalkBack ва Jieshuo ин ишораро истифода мебаранд. Амалро ба «Лағжиш бо ду ангушт ба боло» таъин кунед.")
+    "gesture_down1" -> tr("TalkBack and Jieshuo use this gesture. Assign the action to Swipe down with two fingers instead.",
+        "TalkBack и Jieshuo перехватывают этот жест. Назначьте действие на «Свайп вниз двумя пальцами».",
+        "TalkBack ва Jieshuo ин ишораро истифода мебаранд. Амалро ба «Лағжиш бо ду ангушт ба поён» таъин кунед.")
+    "gesture_double" -> tr("TalkBack and Jieshuo use double tap. Assign the action to Home, Back or Assistant instead.",
+        "TalkBack и Jieshuo перехватывают двойное нажатие. Назначьте действие на «Домой», «Назад» или «Помощник».",
+        "TalkBack ва Jieshuo ду бор ламсро истифода мебаранд. Амалро ба «Хона», «Бозгашт» ё «Ёвар» таъин кунед.")
+    "gesture_up2", "gesture_down2" -> tr("This gesture also works with TalkBack or Jieshuo. Choose an action or app.",
+        "Жест работает и с TalkBack или Jieshuo. Выберите действие или приложение.",
+        "Ин ишора бо TalkBack ё Jieshuo низ кор мекунад. Амал ё барномаро интихоб кунед.")
+    "gesture_tap2", "gesture_home" ->
         tr("Choose an action or app to open with this gesture on the home screen.",
             "Выберите действие или приложение для этого жеста на рабочем столе.",
             "Барои ин ишора дар мизи корӣ амал ё барнома интихоб кунед.")

@@ -239,7 +239,8 @@ open class BaseActivity : FragmentActivity() {
     protected var lastSettingTitle: String? = null
 
     fun LinearLayout.settingRow(title: String, hint: String, value: String = "", checked: Boolean? = null,
-                                icon: Int? = null, selected: Boolean = false, action: (Boolean) -> Unit) {
+                                icon: Int? = null, selected: Boolean = false, action: (Boolean) -> Unit): (String) -> Unit {
+        fun description(current: String) = listOf(title, hint, current).filter { it.isNotBlank() }.joinToString(", ")
         val line = row().apply {
             tag = title
             isSelected = selected
@@ -248,7 +249,7 @@ open class BaseActivity : FragmentActivity() {
             background = ripple(palette.surface)
             isFocusable = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            contentDescription = listOf(title, hint, value).filter { it.isNotBlank() }.joinToString(", ")
+            contentDescription = description(value)
         }
         if (icon != null) line.addView(ImageView(this@BaseActivity).apply {
             setImageResource(icon)
@@ -271,13 +272,14 @@ open class BaseActivity : FragmentActivity() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             line.addView(this)
         }
-        if (value.isNotEmpty()) line.addView(text(value, 15f).apply {
+        val valueLabel = if (value.isEmpty()) null else text(value, 15f).apply {
             maxWidth = minOf(dp(144), resources.displayMetrics.widthPixels / 3)
             setTextColor(palette.title)
             setPadding(0, 0, 0, 0)
             gravity = Gravity.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(-2, -2))
+        }
+        if (valueLabel != null) line.addView(valueLabel, LinearLayout.LayoutParams(-2, -2))
         line.accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
@@ -292,6 +294,12 @@ open class BaseActivity : FragmentActivity() {
             action(control?.isChecked == true)
         }
         addView(line, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
+        return { next ->
+            if (valueLabel != null && valueLabel.text.toString() != next) {
+                valueLabel.text = next
+                line.contentDescription = description(next)
+            }
+        }
     }
 
     fun LinearLayout.toggle(label: String, checked: Boolean, hint: String, changed: (Boolean) -> Unit) =
