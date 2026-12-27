@@ -12,6 +12,8 @@
 # Stable component names are also used by Android grants, pinned tiles and jobs.
 -keep,allowoptimization class com.tjlauncher.app.launcher.HomeActivity { public <init>(); }
 -keep,allowoptimization class com.tjlauncher.app.launcher.AssistActivity { public <init>(); }
+-keep,allowoptimization class com.tjlauncher.app.launcher.PinItemActivity { public <init>(); }
+-keep,allowoptimization class com.tjlauncher.app.launcher.InstallShortcutReceiver { public <init>(); }
 -keep,allowoptimization class com.tjlauncher.app.launcher.LauncherNotifications { public <init>(); }
 -keep,allowoptimization class com.tjlauncher.app.launcher.LauncherAccessibility { public <init>(); }
 -keep,allowoptimization class com.tjlauncher.app.launcher.LockAdmin { public <init>(); }

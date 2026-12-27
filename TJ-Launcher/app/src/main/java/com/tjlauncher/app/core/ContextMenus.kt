@@ -14,8 +14,8 @@ internal enum class MenuKind(val preference: String, val defaults: List<String>)
         "dockPage", "remove", "within", "removeMember", "extract") + commonActions + "allActions"),
     DRAWER("menuDrawer", listOf("place", "addFolder", "addDock") + commonActions +
         listOf("previousLetter", "nextLetter", "allActions")),
-    FOLDER("menuFolder", listOf("openFolder", "members", "select", "rename", "sort", "moveFolder", "cover",
-        "removeFolder", "allFolderActions"));
+    FOLDER("menuFolder", listOf("openFolder", "members", "select", "rename", "sort", "moveFolder",
+        "dock", "toHome", "dockPage", "cover", "removeFolder", "allFolderActions"));
 
     fun read() = decode(Store.text(preference))
 

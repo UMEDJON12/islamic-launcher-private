@@ -1,6 +1,7 @@
 package com.tjlauncher.app.launcher
 
 import com.tjlauncher.app.core.PocoLayout.Cell
+import com.tjlauncher.app.core.isDockItem
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -26,12 +27,12 @@ internal class GroupEdit(
     private val targets = mutableMapOf<String, JSONObject>()
 
     private fun grid(page: Int, dock: Boolean = false) = CellMap(
-        home.filter { it.optInt("page") == page && (it.optString("kind") == "dock") == dock },
+        home.filter { it.optInt("page") == page && isDockItem(it) == dock },
         if (dock) dockRows else rows, if (dock) dockColumns else columns
     )
 
     private fun remember(key: String, item: JSONObject) {
-        if (key.startsWith("import:") || key.startsWith("web:")) targets[key] = item
+        if (hasShortcutMetadata(key)) targets[key] = item
     }
 
     private fun setMembers(folder: JSONObject, keys: List<String>) {
@@ -50,7 +51,7 @@ internal class GroupEdit(
         val pinned = mutableSetOf<Pair<Int, Boolean>>()
         fun pin(item: JSONObject) {
             val page = item.optInt("page")
-            val dock = item.optString("kind") == "dock"
+            val dock = isDockItem(item)
             if (pinned.add(page to dock)) grid(page, dock).pin()
         }
         for ((key, id, member) in selected) {
@@ -88,12 +89,8 @@ internal class GroupEdit(
                 keys.forEachIndexed { index, key ->
                     val item = moving[key] ?: JSONObject(targets[key]?.toString() ?: "{}")
                         .put("id", UUID.randomUUID().toString()).put("key", key)
-                    val kind = when {
-                        target.dock -> "dock"
-                        key.startsWith("web:") -> "web_shortcut"
-                        key.startsWith("action:") -> "action"
-                        else -> "app"
-                    }
+                    val kind = shortcutKindForKey(key, target.dock)
+                    if (!target.dock) item.remove("dock")
                     home.add(item.put("page", target.page).put("kind", kind)
                         .put("row", cells[index].row).put("col", cells[index].col))
                 }
@@ -115,7 +112,7 @@ internal class GroupEdit(
                     val item = byId[target.anchor] ?: return GroupError.CHANGED
                     if (item !in home || item.optInt("page") != page) return GroupError.CHANGED
                     val key = item.optString("key")
-                    if (key.isBlank() || item.optString("kind") in listOf("widget", "folder", "dock")) return GroupError.CHANGED
+                    if (key.isBlank() || item.optString("kind") in listOf("widget", "folder") || isDockItem(item)) return GroupError.CHANGED
                     if (key in keys) return GroupError.DUPLICATE
                     val map = grid(page)
                     map.pin()

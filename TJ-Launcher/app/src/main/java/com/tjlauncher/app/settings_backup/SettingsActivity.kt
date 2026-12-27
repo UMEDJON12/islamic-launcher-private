@@ -27,6 +27,8 @@ import com.tjlauncher.app.launcher.LauncherAccessibility
 import com.tjlauncher.app.launcher.ScreenSearch
 import com.tjlauncher.app.launcher.ScreenSearchTile
 import com.tjlauncher.app.launcher.ReaderFocus
+import com.tjlauncher.app.launcher.ShortcutIcons
+import com.tjlauncher.app.launcher.dockFits
 import com.tjlauncher.app.launcher.hasScreenReader
 import org.json.JSONArray
 import org.json.JSONObject
@@ -251,13 +253,15 @@ class SettingsActivity : BaseActivity() {
         fun set(newValue: Int) {
             if (key in setOf("dockPages", "dockRows", "dockColumns", "homeColumns")) {
                 fun valueOf(name: String, default: Int) = if (name == key) newValue else Store.int(name, default)
-                val capacity = valueOf("dockRows", 1) * valueOf("dockColumns", valueOf("homeColumns", 4))
-                val pages = valueOf("dockPages", 1)
-                val occupied = Store.array("home").objects().filter { it.optString("kind") == "dock" }
-                    .groupingBy { it.optInt("page") }.eachCount()
-                if (occupied.any { (page, count) -> page >= pages || count > capacity }) {
-                    feedback(tr("Move shortcuts out of the affected dock pages first",
-                        "Сначала перенесите лишние ярлыки со страниц док-бара", "Аввал миёнабурҳои зиёдатиро аз лавҳа кӯчонед"))
+                val nextRows = valueOf("dockRows", 1).coerceIn(1, 3)
+                val nextHomeCols = valueOf("homeColumns", 4).coerceIn(2, 7)
+                val nextCols = if (key == "dockColumns") newValue.coerceIn(2, 7)
+                    else Store.int("dockColumns", nextHomeCols).coerceIn(2, 7)
+                val nextPages = valueOf("dockPages", 1).coerceIn(1, 5)
+                if (!dockFits(Store.array("home").objects(), nextPages, nextRows, nextCols)) {
+                    feedback(tr("Move or resize items on the affected dock pages first",
+                        "Сначала перенесите или уменьшите лишние элементы со страниц док-бара",
+                        "Аввал миёнабурҳо ва виҷетҳои зиёдатиро аз лавҳа кӯчонед ё хурд кунед"))
                     return
                 }
             }
@@ -474,9 +478,16 @@ class SettingsActivity : BaseActivity() {
     }
 
     private fun dock(body: LinearLayout) = with(body) {
-        setting(tr("Show dock", "Показывать док-бар", "Намоиши лавҳаи поён"), "dock", true)
+        toggle(tr("Show dock", "Показывать док-бар", "Намоиши лавҳаи поён"), Store.bool("dock", true), explanation("dock")) { enabled ->
+            save("dock", enabled)
+            if (!enabled && Store.array("home").objects().any { it.optString("kind") == "widget" && isDockItem(it) }) {
+                feedback(tr("Dock widgets are saved and will return when the dock is enabled",
+                    "Виджеты в док-баре сохранены и вернутся после его включения",
+                    "Виҷетҳои лавҳа захира шуданд ва пас аз фаъол кардани он бармегарданд"))
+            }
+        }
         setting(tr("Show labels in dock", "Показывать подписи в док-баре", "Намоиши номҳо дар лавҳаи поён"), "dockLabels", false)
-        scale(tr("Rows", "Строки", "Сатрҳо"), "dockRows", 1, 1..2)
+        scale(tr("Rows", "Строки", "Сатрҳо"), "dockRows", 1, 1..3)
         scale(tr("Pages", "Страницы", "Саҳифаҳо"), "dockPages", 1, 1..5)
         scale(tr("Row height", "Высота строки", "Баландии сатр"), "dockHeight", 74, 60..120)
         scale(tr("Corner radius", "Скругление", "Гирдии кунҷ"), "dockCorner", 14, 0..32)
@@ -996,6 +1007,7 @@ class SettingsActivity : BaseActivity() {
         if (reset) {
             recovery.delete()
             File(filesDir, "launcher.ttf").delete()
+            ShortcutIcons.clearAll(applicationContext)
         }
         Store.runtime.edit().putLong("iconRevision", SystemClock.elapsedRealtime()).remove("activeLayoutProfile").apply()
         if (Build.VERSION.SDK_INT >= 33) {
@@ -1025,6 +1037,7 @@ class SettingsActivity : BaseActivity() {
             tr("Clears pages, shortcuts, folders and widgets. Your apps stay installed.", "Удалит страницы, ярлыки, папки и виджеты. Приложения останутся на телефоне.", "Саҳифаҳо, миёнабурҳо, ҷузвдонҳо ва виҷетҳоро пок мекунад. Барномаҳо дар телефон мемонанд.")) {
             confirm {
                 runCatching { android.appwidget.AppWidgetHost(this@SettingsActivity, 174).deleteHost() }
+                ShortcutIcons.clearAll(applicationContext)
                 Store.write("home", JSONArray())
                 Store.change("pages" to 1, "defaultPage" to 0)
                 render()

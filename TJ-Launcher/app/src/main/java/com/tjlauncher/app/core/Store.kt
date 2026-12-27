@@ -57,6 +57,13 @@ internal fun joinSections(rows: List<Section>): Map<String, String> {
     }
 }
 
+internal val HOME_KINDS = setOf(
+    "app", "dock", "folder", "widget", "action", "web_shortcut", "pin_shortcut", "legacy_shortcut"
+)
+
+internal fun isDockItem(item: JSONObject): Boolean =
+    item.optString("kind") == "dock" || item.optBoolean("dock")
+
 object Store {
     private lateinit var dataStore: DataStore<Preferences>
     private lateinit var database: Database
@@ -184,8 +191,8 @@ object Store {
                 when (name) {
                     "home" -> {
                         val kind = row.getString("kind")
-                        require(kind in listOf("app", "dock", "folder", "widget", "action", "web_shortcut"))
-                        require(row.getInt("page") in 0 until (if (kind == "dock") config.optInt("dockPages", 1) else config.optInt("pages", 1)))
+                        require(kind in HOME_KINDS)
+                        require(row.getInt("page") in 0 until (if (isDockItem(row)) config.optInt("dockPages", 1) else config.optInt("pages", 1)))
                         if (kind == "folder") row.getJSONArray("members")
                         else if (kind != "widget") require(row.getString("key").isNotBlank())
                     }
@@ -216,6 +223,7 @@ object Store {
             if (key == "islamic" || key == "center" || key.equals("Islamic Center", true)) return true
             if (key.startsWith("action:") && key.substringAfter(':') !in actions) return true
             return key.substringAfter(':').startsWith("$oldPackage/") ||
+                target?.optString("packageName") == oldPackage ||
                 target?.optString("appPackage") == oldPackage ||
                 target?.optString("appKey")?.substringAfter(':')?.startsWith("$oldPackage/") == true ||
                 target?.optString("provider")?.startsWith("$oldPackage/") == true
@@ -277,10 +285,11 @@ object Store {
             require(array.length() <= 8192)
             require((0 until array.length()).all { array.optJSONObject(it) != null })
             if (name == "home") array.objects().forEach {
-                require(it.optString("id").isNotBlank() && it.optString("kind") in listOf("app", "dock", "folder", "widget", "action", "web_shortcut"))
+                require(it.optString("id").isNotBlank() && it.optString("kind") in HOME_KINDS)
                 if (it.optString("kind") == "widget") {
-                    if (!it.has("width")) it.put("width", 2)
-                    if (!it.has("height")) it.put("height", 2)
+                    val fallbackSpan = if (it.optBoolean("dock")) 1 else 2
+                    if (!it.has("width")) it.put("width", fallbackSpan)
+                    if (!it.has("height")) it.put("height", fallbackSpan)
                 }
             }
             Section(name, array.toString())
@@ -311,7 +320,7 @@ object Store {
         val tabs = profile.getJSONArray("tabs")
         require(home.length() <= 8192 && tabs.length() <= 8192)
         require(home.objects().size == home.length() && tabs.objects().size == tabs.length())
-        require(home.objects().all { it.optString("id").isNotEmpty() && it.optString("kind") in listOf("app","dock","folder","widget","action","web_shortcut") })
+        require(home.objects().all { it.optString("id").isNotEmpty() && it.optString("kind") in HOME_KINDS })
         val original = settings()
         val updated = JSONObject(original.toString())
         layoutKeys.forEach { key -> if (configuration.has(key)) updated.put(key,configuration.get(key)) else updated.remove(key) }

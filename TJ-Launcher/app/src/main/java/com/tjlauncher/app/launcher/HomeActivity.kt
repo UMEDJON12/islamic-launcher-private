@@ -107,7 +107,7 @@ class HomeActivity : BaseActivity() {
 
     private fun canExtend(source: DrawerDrag): Boolean {
         val moving = selection?.items?.mapNotNull { it.id }?.toSet() ?: setOfNotNull(source.id)
-        val external = source.id == null || layoutCache.any { it.optString("id") == source.id && it.optString("kind") == "dock" }
+        val external = source.id == null || layoutCache.any { it.optString("id") == source.id && isDockItem(it) }
         val last = layoutCache.filter { location(it, pages - 1, false) }.mapTo(hashSetOf()) { it.optString("id") }
         return canExtendDrag(pages, temporaryPage, external, last, moving)
     }
@@ -189,7 +189,7 @@ class HomeActivity : BaseActivity() {
             importedTargets = buildMap {
                 value.forEach { item ->
                     val key = item.optString("key")
-                    if (key.startsWith("import:") || key.startsWith("web:")) put(key, item)
+                    if (hasShortcutMetadata(key)) put(key, item)
                     item.optJSONObject("memberTargets")?.let { targets ->
                         targets.keys().forEach { member ->
                             targets.optJSONObject(member)?.let { put(member, it) }
@@ -223,6 +223,7 @@ class HomeActivity : BaseActivity() {
     private var activeTab = ""
     private var reconnecting: String? = null
     private var pendingWidget = AppWidgetManager.INVALID_APPWIDGET_ID
+    private var pendingWidgetDock = false
     private var lastApp: String? = null
     private val readerFocus = ReaderFocus()
     private data class Origin(val page: Int, val dock: Int, val tab: String, val identity: String,
@@ -351,7 +352,9 @@ class HomeActivity : BaseActivity() {
         observeWallpaper()
         widgetManager = AppWidgetManager.getInstance(this)
         pendingWidget = saved?.getInt("pendingWidget", -1) ?: -1
+        pendingWidgetDock = saved?.getBoolean("pendingWidgetDock", false) ?: false
         reconnecting = saved?.getString("reconnecting")
+        activeInstance = WeakReference(this)
         iconTarget = saved?.getString("iconTarget")
         restoreFolder = saved?.getString("folder")
         folderDrawer = saved?.getBoolean("folderDrawer") ?: false
@@ -522,6 +525,7 @@ class HomeActivity : BaseActivity() {
         saveOrigin("homeOrigin",homeOrigin)
         saveOrigin("drawerOrigin",drawerOrigin)
         out.putInt("pendingWidget", pendingWidget)
+        out.putBoolean("pendingWidgetDock", pendingWidgetDock)
         out.putString("reconnecting", reconnecting)
         out.putString("iconTarget", iconTarget)
         out.putString("folder", folderId ?: restoreFolder)
@@ -531,6 +535,7 @@ class HomeActivity : BaseActivity() {
     }
 
     override fun onDestroy() {
+        if (activeInstance?.get() === this) activeInstance = null
         runCatching { host.stopListening() }.onFailure { Diagnostics.failure("Widget stop", it) }
         stopWallpaperObserver?.invoke()
         discardDrawer()
@@ -697,8 +702,8 @@ class HomeActivity : BaseActivity() {
     ): Set<String> {
         val valid = list.mapTo(hashSetOf()) { it.key }
         val uninstall = mutableMapOf<Pair<UserHandle, String>, Boolean>()
-        return candidates.distinct().filterTo(hashSetOf()) { key ->
-            if (key.startsWith("action:")) return@filterTo false
+        val removedApps = candidates.distinct().filterTo(hashSetOf()) { key ->
+            if (key.startsWith("action:") || key.startsWith("web:") || key.startsWith("pin:") || key.startsWith("legacy:")) return@filterTo false
             val serial = key.substringBefore(':').toLongOrNull()?.takeIf { it >= 0 } ?: return@filterTo false
             val component = ComponentName.unflattenFromString(key.substringAfter(':')) ?: return@filterTo false
             val profile = profiles[serial] ?: return@filterTo false
@@ -706,6 +711,16 @@ class HomeActivity : BaseActivity() {
             if (key in valid || profile !in successful || users.isQuietModeEnabled(profile)) return@filterTo false
             uninstall.getOrPut(profile to component.packageName) { packageMissing(component.packageName, profile) }
         }
+        val successfulSerials = successful.mapTo(hashSetOf()) { users.getSerialNumberForUser(it) }
+        val quietSerials = profiles.filterValues { users.isQuietModeEnabled(it) }.keys
+        val confirmedBySerial = confirmed.mapTo(hashSetOf()) { (pkg, user) -> users.getSerialNumberForUser(user) to pkg }
+        val removedPins = findRemovedPinKeys(
+            candidates, profiles.keys, successfulSerials, quietSerials, confirmedBySerial
+        ) { serial, pkg ->
+            val profile = profiles[serial] ?: return@findRemovedPinKeys false
+            uninstall.getOrPut(profile to pkg) { packageMissing(pkg, profile) }
+        }
+        return removedApps + removedPins
     }
 
     private fun packageMissing(name: String, profile: UserHandle): Boolean {
@@ -738,7 +753,7 @@ class HomeActivity : BaseActivity() {
             }
         }
         val next = rows.filterNot {
-            val remove = it.optString("kind") in listOf("app", "dock") && it.optString("key") in removed
+            val remove = it.optString("kind") in listOf("app", "dock", "pin_shortcut") && it.optString("key") in removed
             if (remove) shortcuts++
             remove
         }.mapNotNull(::pruneMembers)
@@ -926,11 +941,93 @@ class HomeActivity : BaseActivity() {
         }
     }
 
+    private fun loadShortcutIcon(view: ImageView, key: String, frame: IconFrame? = null) {
+        val generation = iconGeneration.get()
+        val version = iconVersions[key] ?: 0L
+        val cacheKey = "$generation:$key:$version"
+        view.tag = cacheKey
+        icons.get(cacheKey)?.let {
+            frame?.let { f -> shapeIcon(f, it.adaptive) }
+            view.setImageDrawable(it.drawable(resources))
+            finishIcon(view, true)
+            return
+        }
+        view.setImageResource(R.drawable.ic_launcher)
+        if (iconLoads.isShutdown) return
+        val target = WeakReference(view)
+        val meta = importedTargets[key]
+        val iconFile = meta?.optString("iconFile").orEmpty()
+        val manual = Store.text("icon_$key")
+        iconLoads.execute {
+            val icon = runCatching {
+                var badgeUser: UserHandle? = null
+                val raw: Drawable? = when {
+                    manual.isNotEmpty() && manual != "original" ->
+                        runCatching { contentResolver.openInputStream(Uri.parse(manual))?.use { Drawable.createFromStream(it, null) } }.getOrNull()
+                    key.startsWith("pin:") -> {
+                        val pin = parsePinKey(key)
+                        val user = pin?.let { users.getUserForSerialNumber(it.userSerial) } ?: Process.myUserHandle()
+                        if (user != Process.myUserHandle()) badgeUser = user
+                        val live = if (pin != null && appsApi.hasShortcutHostPermission()) {
+                            runCatching {
+                                val query = LauncherApps.ShortcutQuery().setPackage(pin.packageName)
+                                    .setShortcutIds(listOf(pin.shortcutId))
+                                    .setQueryFlags(
+                                        LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED or
+                                            LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                                            LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST
+                                    )
+                                appsApi.getShortcuts(query, user)?.firstOrNull()
+                                    ?.let { appsApi.getShortcutIconDrawable(it, resources.displayMetrics.densityDpi) }
+                            }.getOrNull()
+                        } else null
+                        live ?: ShortcutIcons.loadBitmap(applicationContext, iconFile)
+                            ?.let { android.graphics.drawable.BitmapDrawable(resources, it) }
+                            ?: pin?.let { runCatching { packageManager.getApplicationIcon(it.packageName) }.getOrNull() }
+                    }
+                    else -> {
+                        ShortcutIcons.loadBitmap(applicationContext, iconFile)
+                            ?.let { android.graphics.drawable.BitmapDrawable(resources, it) }
+                            ?: meta?.optString("intentUri")?.takeIf { it.isNotBlank() }?.let { uri ->
+                                runCatching {
+                                    val parsed = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
+                                    packageManager.resolveActivity(parsed, 0)?.loadIcon(packageManager)
+                                }.getOrNull()
+                            }
+                    }
+                }
+                raw?.let { drawable ->
+                    prepareIcon(resources, drawable, dp(64).coerceIn(64, 192)) { prepared ->
+                        val profile = badgeUser
+                        if (profile == null) prepared else packageManager.getUserBadgedIcon(prepared, profile)
+                    }
+                }
+            }.onFailure { Diagnostics.failure("ShortcutIcons", it) }.getOrNull()
+            synchronized(icons) {
+                if (icon != null && generation == iconGeneration.get() && version == (iconVersions[key] ?: 0L)) {
+                    icons.put(cacheKey, icon)
+                }
+            }
+            runOnUiThread {
+                val image = target.get() ?: return@runOnUiThread
+                if (isDestroyed || image.tag != cacheKey || generation != iconGeneration.get()) return@runOnUiThread
+                if (icon != null) {
+                    frame?.let { shapeIcon(it, icon.adaptive) }
+                    image.setImageDrawable(icon.drawable(resources))
+                }
+                finishIcon(image, icon != null)
+            }
+        }
+    }
+
     private fun loadInto(view: ImageView, targetKey: String, frame: IconFrame? = null) {
         readiness[view] = false
         if (targetKey.startsWith("web:")) {
             frame?.let { shapeIcon(it,false) }
             return loadSite(view, targetKey)
+        }
+        if (targetKey.startsWith("pin:") || targetKey.startsWith("legacy:")) {
+            return loadShortcutIcon(view, targetKey, frame)
         }
         val key = importedApp(targetKey)?.key ?: targetKey
         view.tag = key
@@ -958,6 +1055,8 @@ class HomeActivity : BaseActivity() {
     private fun itemRows() = Store.array("home").objects()
     private fun saveItems(rows: List<JSONObject>, fillVacancies: Boolean = true,
                           groups: List<JSONObject>? = null, preservePage: Int? = null): PageChange {
+        val previousTabs = tabs()
+        val oldIcons = collectReferencedIconFiles(layoutCache, previousTabs)
         if (fillVacancies) {
             val before = if (preservePage == null) layoutCache else layoutCache.filterNot { location(it, preservePage, false) }
             fillVacatedCells(before, rows, homeRows(), homeColumns(), Store.bool("fillEmptyCells", true))
@@ -968,7 +1067,11 @@ class HomeActivity : BaseActivity() {
         val added = count > stored
         val change = removeEmptyPages(layoutCache, rows, count, defaultPage(),
             if (added) stored else page.coerceIn(0, count - 1), Store.bool("removeEmptyPages", true))
+        val effectiveTabs = groups ?: previousTabs
         Store.writeLayout(rows.jsonArray(), groups?.jsonArray(), change.count, change.default)
+        if (oldIcons.isNotEmpty() && !executor.isShutdown) {
+            executor.execute { ShortcutIcons.deleteUnused(applicationContext, oldIcons, rows, effectiveTabs) }
+        }
         if (added || change.deleted.isNotEmpty()) {
             temporaryPage = false
             pages = change.count
@@ -998,7 +1101,7 @@ class HomeActivity : BaseActivity() {
         layoutCache = rows
         positionIndicator()
         diagnoseLayout()
-        fun pagesOf(values: List<JSONObject>) = values.filter { it.optString("kind") != "dock" }
+        fun pagesOf(values: List<JSONObject>) = values.filterNot(::isDockItem)
             .groupBy { it.optInt("page") }.mapValues { (_,items) -> items.map(JSONObject::toString) }
         val old = pagesOf(previous)
         val current = pagesOf(rows)
@@ -1006,8 +1109,8 @@ class HomeActivity : BaseActivity() {
             (old.keys + current.keys).filter { old[it] != current[it] && it in 0 until pages }
                 .forEach { homePages?.notifyItemChanged(it) }
         }
-        if (previous.filter { it.optString("kind") == "dock" }.map(JSONObject::toString) !=
-            rows.filter { it.optString("kind") == "dock" }.map(JSONObject::toString)) rebuildDock()
+        if (previous.filter(::isDockItem).map(JSONObject::toString) !=
+            rows.filter(::isDockItem).map(JSONObject::toString)) rebuildDock()
     }
 
     private fun seedDock(list: List<App>) {
@@ -1086,7 +1189,10 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun appName(key: String): String {
-        if (key.startsWith("web:")) Store.text("label_$key").takeIf(String::isNotBlank)?.let { return it }
+        if (key.startsWith("web:") || key.startsWith("pin:") || key.startsWith("legacy:")) {
+            Store.text("label_$key").takeIf(String::isNotBlank)?.let { return it }
+            importedTargets[key]?.optString("label")?.takeIf(String::isNotBlank)?.let { return it }
+        }
         importedTargets[key]?.optString("title")?.takeIf(String::isNotBlank)?.let { return it }
         if (key.startsWith("action:")) return actionLabels()[key.substringAfter(':')].orEmpty()
         val app = appIndex[key]
@@ -1122,10 +1228,12 @@ class HomeActivity : BaseActivity() {
         preview.dismissKey?.let { LauncherNotifications.dismiss(it) }
     }
 
-    private fun targetApp(key: String) {
+    private fun targetApp(key: String, sourceBounds: android.graphics.Rect? = null) {
         if (key.startsWith("action:")) { performLauncherAction(key.substringAfter(':')); return }
         val imported = importedTargets[key]
         if (key.startsWith("web:") && imported != null) { openWebShortcut(imported); return }
+        if (key.startsWith("pin:")) { openPinnedShortcut(key, imported, sourceBounds); return }
+        if (key.startsWith("legacy:") && imported != null) { openLegacyShortcut(key, imported); return }
         val selected = importedApp(key) ?: appIndex[key]
         if (selected == null) {
             message(tr("App is unavailable", "Приложение недоступно", "Барнома дастнорас аст"))
@@ -1174,6 +1282,69 @@ class HomeActivity : BaseActivity() {
             }
         }
         if (openSystem(intent)) launched()
+    }
+
+    private fun openPinnedShortcut(key: String, target: JSONObject?, sourceBounds: android.graphics.Rect?) {
+        val parsed = parsePinKey(key)
+        val pkg = target?.optString("packageName").orEmpty().ifBlank { parsed?.packageName.orEmpty() }
+        val shortcutId = target?.optString("shortcutId").orEmpty().ifBlank { parsed?.shortcutId.orEmpty() }
+        val serial = if (target?.has("userSerial") == true) target.optLong("userSerial", -1L) else (parsed?.userSerial ?: -1L)
+        if (pkg.isBlank() || shortcutId.isBlank() || serial < 0L) {
+            message(tr("Shortcut is unavailable", "Ярлык недоступен", "Миёнабур дастнорас аст"))
+            return
+        }
+        val user = users.getUserForSerialNumber(serial) ?: Process.myUserHandle()
+        if (users.isQuietModeEnabled(user) || packageMissing(pkg, user)) {
+            message(tr("Shortcut or app is unavailable", "Ярлык или приложение недоступны", "Миёнабур ё барнома дастнорас аст"))
+            return
+        }
+        val options = if (Store.bool("launchAnimation") && Store.int("animation", 180) > 0)
+            ActivityOptions.makeCustomAnimation(this, R.anim.launch_enter, R.anim.launch_exit).toBundle() else null
+        try {
+            appsApi.startShortcut(pkg, shortcutId, sourceBounds, options, user)
+            appOrigin = if (applications) drawerOrigin else homeOrigin
+            lastApp = key
+        } catch (failure: Exception) {
+            Diagnostics.failure("PinShortcut", failure)
+            message(tr("Could not open shortcut. The app or shortcut may have been removed.",
+                "Не удалось открыть ярлык. Возможно, приложение или ярлык были удалены.",
+                "Миёнабур кушода нашуд. Шояд барнома ё миёнабур ҳазф шудаанд."))
+        }
+    }
+
+    private fun openLegacyShortcut(key: String, target: JSONObject) {
+        val uri = target.optString("intentUri")
+        val parsed = runCatching { Intent.parseUri(uri, Intent.URI_INTENT_SCHEME) }
+            .onFailure { Diagnostics.failure("LegacyShortcut", it) }
+            .getOrNull()
+        if (parsed == null) {
+            message(tr("Shortcut is unavailable", "Ярлык недоступен", "Миёнабур дастнорас аст"))
+            return
+        }
+        parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        fun launched() {
+            appOrigin = if (applications) drawerOrigin else homeOrigin
+            lastApp = key
+        }
+        try {
+            startActivity(parsed)
+            launched()
+        } catch (security: SecurityException) {
+            Diagnostics.failure("LegacyShortcut", security)
+            val fallback = legacyCallFallback(parsed)
+            if (fallback != null && openSystem(fallback)) {
+                launched()
+            } else if (fallback == null) {
+                message(tr("Permission required to open this shortcut",
+                    "Для открытия этого ярлыка требуется разрешение",
+                    "Барои кушодани ин миёнабур иҷозат лозим аст"))
+            }
+        } catch (failure: Exception) {
+            Diagnostics.failure("LegacyShortcut", failure)
+            val fallback = legacyCallFallback(parsed)
+            if (fallback != null && openSystem(fallback)) launched()
+            else message(tr("Could not open shortcut", "Не удалось открыть ярлык", "Миёнабур кушода нашуд"))
+        }
     }
 
     private fun authenticate(key: String, action: () -> Unit) {
@@ -1588,8 +1759,26 @@ class HomeActivity : BaseActivity() {
     private fun rebuildDock() {
         dockNext = null
         val holder = dockContainer ?: return
+        val activeDockWidgetIds = if (Store.bool("dock", true)) {
+            layoutCache.filter { isDockItem(it) && it.optInt("page") == dockPage && it.optString("kind") == "widget" }
+                .mapNotNull { it.optInt("widgetId", -1).takeIf { id -> id >= 0 } }.toSet()
+        } else emptySet()
+        fun release(view: View) {
+            deferredWidgets.remove(view)
+            drawerDropZones.remove(view)
+            if (view is AppWidgetHostView) {
+                deferredSizes.remove(view)
+                if (view.appWidgetId !in activeDockWidgetIds) {
+                    widgetViews.remove(view.appWidgetId)
+                }
+            }
+            if (view is ViewGroup) {
+                for (i in view.childCount - 1 downTo 0) release(view.getChildAt(i))
+            }
+        }
+        release(holder)
         holder.removeAllViews()
-        if (Store.bool("dock",true)) renderDock(holder)
+        if (Store.bool("dock", true)) renderDock(holder)
         positionIndicator()
     }
 
@@ -1758,7 +1947,7 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun homeRows() = Store.int("homeRows",5).coerceIn(2,10)
-    private fun dockRows() = Store.int("dockRows",1).coerceIn(1,2)
+    private fun dockRows() = Store.int("dockRows",1).coerceIn(1,3)
 
     private fun homeGrid(body: LinearLayout, scroll: HomeScroll, targetPage: Int, items: List<JSONObject>) {
         val columns = homeColumns()
@@ -1858,27 +2047,30 @@ class HomeActivity : BaseActivity() {
         parent.addView(dock)
         val dockPages = dockPages()
         dockPage = dockPage.coerceIn(0, dockPages - 1)
-        val items = layoutCache.filter { it.optString("kind") == "dock" && it.optInt("page") == dockPage }
+        val items = layoutCache.filter { location(it, dockPage, true) }
         val columns = dockColumns()
-        val noRows = Store.int("dockRows", 1).coerceIn(1, 2)
-        val positions = CellMap(items,noRows,columns)
+        val noRows = dockRows()
+        val positions = CellMap(items, noRows, columns)
         val configured = dp(Store.int("dockHeight", 74).coerceIn(60, 120))
-        val compact = dp(Store.int("iconSize",54).coerceIn(24,68) + 6)
+        val compact = dp(Store.int("iconSize", 54).coerceIn(24, 68) + 6)
         val ideal = tileHeight()
-        val height = maxOf(ideal, configured) - if (Store.bool("dockLabels")) 0 else ideal - compact
-        repeat(noRows) { line ->
-            val row = row()
-            repeat(columns) { column ->
-                val spot = PocoLayout.Cell(line,column)
-                val item = positions.at(spot)
-                val cell = if (item == null) View(this@HomeActivity).apply {
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                } else tile(item.optString("key"), item)
-                if (!locked()) drawerDropZones[cell] = DrawerDropZone(dockPage, true, item, spot)
-                row.addView(cell, LinearLayout.LayoutParams(0, height, 1f))
+        val rowHeight = maxOf(ideal, configured) - if (Store.bool("dockLabels")) 0 else ideal - compact
+        val maxDockHeight = (resources.displayMetrics.heightPixels * 0.48f).toInt().coerceAtLeast(dp(120))
+        val gridHeight = (rowHeight * positions.rows).coerceAtMost(maxDockHeight)
+        val dockGrid = PositionedHomeGrid(columns, positions.rows) { gridHeight }
+        for (r in 0 until positions.rows) for (c in 0 until columns) {
+            val item = positions.at(PocoLayout.Cell(r, c)) ?: continue
+            val span = positions.cell(item) ?: continue
+            if (span.row != r || span.col != c) continue
+            val cellView = when (item.optString("kind")) {
+                "widget" -> hosted(item)
+                "folder" -> folderTile(item)
+                else -> tile(item.optString("key"), item)
             }
-            dock.addView(row)
+            dockGrid.addCell(cellView, span)
         }
+        if (!locked()) drawerDropZones[dockGrid] = DrawerDropZone(dockPage, true, positions = positions)
+        dock.addView(dockGrid, LinearLayout.LayoutParams(-1, -2))
         if (Store.bool("dockDrawer") || Store.bool("dockSearch") || dockPages > 1) {
             val controls = row().apply { gravity = Gravity.CENTER }
             if (Store.bool("dockDrawer")) controls.addView(iconButton(R.drawable.ui_up,
@@ -2416,7 +2608,7 @@ class HomeActivity : BaseActivity() {
         if (!drop.reorder) {
             // Freeze implicit cells before removing a shortcut or the last member of another folder.
             fun pin(item: JSONObject) {
-                val dock = item.optString("kind") == "dock"
+                val dock = isDockItem(item)
                 CellMap(rows.filter { location(it, item.optInt("page"), dock) },
                     if (dock) dockRows() else homeRows(), if (dock) dockColumns() else homeColumns()).pin()
             }
@@ -2454,7 +2646,7 @@ class HomeActivity : BaseActivity() {
         val zone = zoneAt(dragX, dragY)
         val pager = homePager?.let(::onScreen)
         val inPager = pager?.contains(dragX, dragY) == true
-        val folder = zone?.takeIf { !it.dock && it.item?.optString("kind") == "folder" && source.key.isNotBlank() }
+        val folder = zone?.takeIf { it.item?.optString("kind") == "folder" && source.key.isNotBlank() }
         // At an outer column allow hovering over the folder's center. The outer rim still turns pages.
         val overFolder = !repeatingTurn && folder != null && pager != null && dragX in (pager.left + dp(26)) until (pager.right - dp(26))
         val step = if (inPager && pager != null && !overFolder)
@@ -2588,9 +2780,12 @@ class HomeActivity : BaseActivity() {
     private fun zoneAt(x: Int, y: Int): DrawerDropZone? {
         for ((view,zone) in drawerDropZones) {
             if (zone.page != (if (zone.dock) dockPage else page) || onScreen(view)?.contains(x,y) != true) continue
+            val grid = view as? PositionedHomeGrid
+            if (grid != null) {
+                val cell = grid.cellAtScreen(x, y) ?: continue
+                return zone.copy(item = zone.positions?.at(cell), cell = cell)
+            }
             if (zone.dock) return zone
-            val cell = (view as? PositionedHomeGrid)?.cellAtScreen(x,y) ?: continue
-            return zone.copy(item = zone.positions?.at(cell), cell = cell)
         }
         return null
     }
@@ -2647,15 +2842,15 @@ class HomeActivity : BaseActivity() {
         val destination = map(zone.page,zone.dock)
         val target = destination.at(zone.cell)
         if (target?.optString("id") != zone.item?.optString("id") || target != null && target === from) return false
-        if (target?.optString("kind") == "widget" || zone.dock && key.isBlank()) {
+        if (target?.optString("kind") == "widget") {
             feedback(tr("Choose a free cell","Выберите свободную ячейку","Хонаи холиро интихоб кунед"))
             return false
         }
-        val origin = from?.let { map(it.optInt("page"),it.optString("kind") == "dock") }
+        val origin = from?.let { map(it.optInt("page"),isDockItem(it)) }
         origin?.pin()
         destination.pin()
         val oldPage = from?.optInt("page")
-        val oldDock = from?.optString("kind") == "dock"
+        val oldDock = from?.let(::isDockItem) == true
         val oldCell = from?.let { origin?.cell(it) }
         val snapshot = layoutCache
         var committed = false
@@ -2686,20 +2881,15 @@ class HomeActivity : BaseActivity() {
             val title = folder.optString("name")
             complete(tr("$name added to folder $title","«$name» добавлено в папку «$title»","«$name» ба ҷузвдони «$title» илова шуд"))
         }
-        if (!zone.dock && target?.optString("kind") == "folder" && key.isNotBlank()) {
+        if (target?.optString("kind") == "folder" && key.isNotBlank()) {
             val drop = folderDrop(source, target, false)
             return commitFolderDrop(source, drop, drop.remaining.size)
         }
         fun put(item: JSONObject, p: Int, dock: Boolean, cell: PocoLayout.Cell) {
             val k = item.optString("key")
-            val kind = when {
-                dock -> "dock"
-                k.startsWith("web:") -> "web_shortcut"
-                k.startsWith("action:") -> "action"
-                k.isEmpty() -> "folder"
-                else -> "app"
-            }
-            item.put("page",p).put("kind",kind).put("row",cell.row).put("col",cell.col)
+            val kind = if (k.isEmpty()) "folder" else shortcutKindForKey(k, dock)
+            item.put("page", p).put("kind", kind).put("row", cell.row).put("col", cell.col)
+            if (dock && k.isEmpty()) item.put("dock", true) else item.remove("dock")
         }
         fun relocate() {
             if (key.isNotBlank() && destination.items.any { it !== from && it.optString("key") == key }) {
@@ -2811,19 +3001,25 @@ class HomeActivity : BaseActivity() {
         val label = appName(key)
         val source = DrawerDrag(key, item?.optString("id"), member)
         val web = key.startsWith("web:") && importedTargets.containsKey(key)
+        val externalShortcut = (key.startsWith("pin:") || key.startsWith("legacy:")) && importedTargets.containsKey(key)
+        val description = when {
+            web -> label + ", " + tr("Web shortcut", "Веб-ярлык", "Миёнбури веб")
+            externalShortcut -> label + ", " + tr("Shortcut", "Ярлык", "Миёнабур")
+            else -> label
+        }
         val view = TileColumn().apply {
             gravity = Gravity.CENTER
             isFocusable = !preview
             tag = key
             identity = item?.optString("id")?.takeIf { it.isNotBlank() } ?: "app:$key"
-            contentDescription = if (web) label + ", " + tr("Web shortcut", "Веб-ярлык", "Миёнбури веб") else label
+            contentDescription = description
             setPadding(dp(2), dp(4), dp(2), dp(2))
             if (!preview) {
                 background = ripple()
                 selectionSource = source
                 setOnClickListener {
                     if (member != null) folderKey = key
-                    if (selection != null) toggleSelection(source) else targetApp(key)
+                    if (selection != null) toggleSelection(source) else targetApp(key, onScreen(this))
                 }
                 setOnLongClickListener { appMenu(key, item, member); true }
             }
@@ -2849,7 +3045,7 @@ class HomeActivity : BaseActivity() {
         view.addView(iconFrame, LinearLayout.LayoutParams(iconSize, iconSize))
         bindBadge(view, iconFrame, view.contentDescription.toString(), listOf(key))
         val labelColor = runCatching { Color.parseColor(Store.text("labelColor")) }.getOrDefault(if (item != null && Store.bool("wallpaper", true)) Color.WHITE else palette.title)
-        if (item?.optString("kind") != "dock" || Store.bool("dockLabels")) view.addView(text(label, Store.int("labelSize", 13).coerceIn(10, 22).toFloat()).apply {
+        if (item == null || !isDockItem(item) || Store.bool("dockLabels")) view.addView(text(label, Store.int("labelSize", 13).coerceIn(10, 22).toFloat()).apply {
             setPadding(0, dp(2), 0, 0)
             gravity = Gravity.CENTER
             maxLines = Store.int("labelLines", 1).coerceIn(1, 2)
@@ -2870,7 +3066,11 @@ class HomeActivity : BaseActivity() {
         view.refreshLabel = {
             val name = appName(key)
             val target = badgeTargets[view]
-            target?.label = if (web) name + ", " + tr("Web shortcut","Веб-ярлык","Миёнбури веб") else name
+            target?.label = when {
+                web -> name + ", " + tr("Web shortcut","Веб-ярлык","Миёнбури веб")
+                externalShortcut -> name + ", " + tr("Shortcut","Ярлык","Миёнабур")
+                else -> name
+            }
             refreshBadge(view)
             (view.getChildAt(1) as? TextView)?.let { title ->
                 title.text = name
@@ -3112,7 +3312,15 @@ class HomeActivity : BaseActivity() {
         if (page >= 0 && !locked()) {
             actions += menuLabel("select") to { beginSelection(false) }
             actions += tr("Add to home", "Добавить на рабочий стол", "Илова ба мизи корӣ") to { addToHome() }
-            actions += tr("Add to dock", "Добавить в док-бар", "Илова ба лавҳаи поён") to { chooseApp { addItem(it, true) } }
+            actions += tr("Add to dock", "Добавить в док-бар", "Илова ба лавҳаи поён") to {
+                val dockChoices = listOf(
+                    tr("Application", "Приложение", "Барнома") to { chooseApp { addItem(it, true) } },
+                    tr("Widget", "Виджет", "Виҷет") to { chooseWidget(forceDock = true) }
+                )
+                choose(tr("Add to dock", "Добавить в док-бар", "Илова ба лавҳаи поён"), dockChoices.map { it.first }) {
+                    dockChoices[it].second()
+                }
+            }
             actions += tr("Compact icons on this page", "Упорядочить значки на странице",
                 "Мураттаб кардани нишонаҳои саҳифа") to { compactPage() }
             actions += tr("Add a page", "Добавить страницу", "Иловаи саҳифа") to {
@@ -3137,21 +3345,29 @@ class HomeActivity : BaseActivity() {
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 if (pages <= 1) return@setPositiveButton
                 val rows = itemRows()
-                rows.filter { it.optInt("page") == page && it.optString("kind") == "widget" }.forEach { widget ->
-                    widget.optInt("widgetId", -1).takeIf { it != -1 }?.let(host::deleteAppWidgetId)
+                val oldIcons = collectReferencedIconFiles(rows, tabs())
+                rows.filter { !isDockItem(it) && it.optInt("page") == page && it.optString("kind") == "widget" }.forEach { widget ->
+                    widget.optInt("widgetId", -1).takeIf { it != -1 }?.let { widgetId ->
+                        widgetViews.remove(widgetId)
+                        runCatching { host.deleteAppWidgetId(widgetId) }
+                    }
                 }
-                val remaining = rows.filter { it.optString("kind") == "dock" || it.optInt("page") != page }
-                remaining.filter { it.optString("kind") != "dock" && it.optInt("page") > page }.forEach { it.put("page", it.optInt("page") - 1) }
+                val remaining = rows.filter { isDockItem(it) || it.optInt("page") != page }
+                remaining.filter { !isDockItem(it) && it.optInt("page") > page }.forEach { it.put("page", it.optInt("page") - 1) }
                 val default = defaultPage()
                 pages--
                 Store.writeLayout(remaining.jsonArray(), null, pages, defaultAfterDeletion(default, page, pages))
+                if (oldIcons.isNotEmpty() && !executor.isShutdown) {
+                    val currentTabs = tabs()
+                    executor.execute { ShortcutIcons.deleteUnused(applicationContext, oldIcons, remaining, currentTabs) }
+                }
                 page = page.coerceAtMost(pages - 1)
                 render()
             }.show()
     }
 
     private fun location(item: JSONObject, target: Int, dock: Boolean) =
-        item.optInt("page") == target && (item.optString("kind") == "dock") == dock
+        item.optInt("page") == target && isDockItem(item) == dock
 
     private fun available(rows: List<JSONObject>, key: String, target: Int, dock: Boolean, cells: Int = 1): Boolean {
         val items = rows.filter { location(it, target, dock) }
@@ -3161,8 +3377,8 @@ class HomeActivity : BaseActivity() {
                 else tr("$name is already on this page", "$name уже находится на этой странице", "$name аллакай дар ин саҳифа аст"))
             return false
         }
-        val capacity = if (dock) dockColumns() * Store.int("dockRows", 1).coerceIn(1, 2)
-            else homeColumns() * Store.int("homeRows", 5).coerceIn(2, 10)
+        val capacity = if (dock) dockColumns() * dockRows()
+            else homeColumns() * homeRows()
         val used = items.sumOf(::itemCells)
         if (used + cells <= capacity) return true
         feedback(if (dock) tr("Dock is full", "Док-бар заполнен", "Лавҳаи поён пур аст")
@@ -3172,9 +3388,10 @@ class HomeActivity : BaseActivity() {
 
     private fun homeColumns() = Store.int("homeColumns", 4).coerceIn(2, 7)
 
-    private fun itemCells(item: JSONObject): Int = if (item.optString("kind") == "widget")
-        item.optInt("width", 1).coerceIn(1, homeColumns()) * item.optInt("height", 1).coerceIn(1, 5)
-        else 1
+    private fun itemCells(item: JSONObject): Int = if (item.optString("kind") == "widget") {
+        if (isDockItem(item)) item.optInt("width", 1).coerceIn(1, dockColumns()) * item.optInt("height", 1).coerceIn(1, dockRows())
+        else item.optInt("width", 1).coerceIn(1, homeColumns()) * item.optInt("height", 1).coerceIn(1, minOf(5, homeRows()))
+    } else 1
 
     private fun itemLabel(item: JSONObject) = if (item.optBoolean("builtInClock")) clockTitle() else item.optString("key").takeIf(String::isNotBlank)?.let(::appName)
         ?: item.optString("label").ifBlank { item.optString("name") }
@@ -3198,15 +3415,11 @@ class HomeActivity : BaseActivity() {
         val target = if (dock) dockPage else destination.coerceAtLeast(0)
         val all = itemRows()
         if (!available(all, key, target, dock)) return false
-        val kind = when {
-            dock -> "dock"
-            key.startsWith("action:") -> "action"
-            key.startsWith("web:") -> "web_shortcut"
-            else -> "app"
-        }
+        val kind = shortcutKindForKey(key, dock)
         val item = JSONObject(importedTargets[key]?.toString() ?: "{}").apply {
             remove("row")
             remove("col")
+            remove("dock")
             put("id", UUID.randomUUID().toString()).put("kind", kind).put("page", target).put("key", key)
         }
         saveItems(all + item)
@@ -3481,9 +3694,27 @@ class HomeActivity : BaseActivity() {
             saveGroup(JSONObject(folder.toString()).put("members", JSONArray(names)), drawer)
         }
         if (!drawer) {
-            options += menuItem("moveFolder") {
-                folderDialog?.dismiss()
-                pickPage(folder)
+            if (isDockItem(folder)) {
+                options += menuItem("toHome") {
+                    folderDialog?.dismiss()
+                    pickPage(folder)
+                }
+                val dockPageCount = dockPages()
+                if (dockPageCount > 1) options += menuItem("dockPage") {
+                    folderDialog?.dismiss()
+                    choose(tr("Dock page", "Страница док-бара", "Саҳифаи лавҳа"),
+                        (1..dockPageCount).map { tr("Page $it", "Страница $it", "Саҳифаи $it") },
+                        folder.optInt("page")) { move(folder, it, true) }
+                }
+            } else {
+                options += menuItem("moveFolder") {
+                    folderDialog?.dismiss()
+                    pickPage(folder)
+                }
+                if (Store.bool("dock", true)) options += menuItem("dock") {
+                    folderDialog?.dismiss()
+                    move(folder, dockPage, true)
+                }
             }
             options += menuItem("cover") {
                 saveGroup(JSONObject(folder.toString()).put("cover", !folder.optBoolean("cover")), false)
@@ -3492,7 +3723,14 @@ class HomeActivity : BaseActivity() {
         options += menuItem("removeFolder") {
             folderDialog?.dismiss()
             if (drawer) {
-                Store.write("tabs", tabs().filterNot { it.optString("id") == folder.optString("id") }.jsonArray())
+                val previous = tabs()
+                val oldIcons = collectReferencedIconFiles(layoutCache, previous)
+                val nextTabs = previous.filterNot { it.optString("id") == folder.optString("id") }
+                Store.write("tabs", nextTabs.jsonArray())
+                if (oldIcons.isNotEmpty() && !executor.isShutdown) {
+                    val currentHome = itemRows()
+                    executor.execute { ShortcutIcons.deleteUnused(applicationContext, oldIcons, currentHome, nextTabs) }
+                }
                 drawerRefresh?.invoke()
                 feedback(tr("Folder removed", "Папка удалена", "Ҷузвдон ҳазф шуд"))
             } else removeItem(folder)
@@ -3565,8 +3803,9 @@ class HomeActivity : BaseActivity() {
             icon.addView(grid, FrameLayout.LayoutParams(-1,-1))
         }
         addView(icon, LinearLayout.LayoutParams(size, size))
+        val inDock = !drawer && isDockItem(folder)
         addView(text(folder.optString("name"),Store.int("labelSize",13).coerceIn(10,22).toFloat()).apply {
-            visibility = if (Store.bool("folderTitles",true)) View.VISIBLE else View.GONE
+            visibility = if (Store.bool("folderTitles",true) && (!inDock || Store.bool("dockLabels"))) View.VISIBLE else View.GONE
             setPadding(0,dp(2),0,0)
             typeface = labelTypeface()
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -3580,7 +3819,7 @@ class HomeActivity : BaseActivity() {
         bindBadge(this, icon, label, entries, folder = true)
         refreshLabel = {
             (getChildAt(1) as? TextView)?.let { title ->
-                title.visibility = if (Store.bool("folderTitles",true)) View.VISIBLE else View.GONE
+                title.visibility = if (Store.bool("folderTitles",true) && (!inDock || Store.bool("dockLabels"))) View.VISIBLE else View.GONE
                 title.typeface = labelTypeface()
                 title.textSize = Store.int("labelSize",13).coerceIn(10,22).toFloat()
                 title.maxLines = Store.int("labelLines",1).coerceIn(1,2)
@@ -3716,9 +3955,9 @@ class HomeActivity : BaseActivity() {
             menuItem("next") { shiftItem(item, 1) }
         )
         if (focusMode()) options.add(0, menuItem("move") { startChoosing(key,item) })
-        if (item.optString("kind") == "dock") {
+        if (isDockItem(item)) {
             options += menuItem("toHome") { pickPage(item) }
-            val count = Store.int("dockPages", 1).coerceIn(1, 5)
+            val count = dockPages()
             if (count > 1) options += menuItem("dockPage") {
                 choose(tr("Dock page", "Страница док-бара", "Саҳифаи лавҳа"), (1..count).map { tr("Page $it", "Страница $it", "Саҳифаи $it") },
                     item.optInt("page")) { move(item, it, true) }
@@ -3810,8 +4049,18 @@ class HomeActivity : BaseActivity() {
         val order = (if (drawer) MenuKind.DRAWER else MenuKind.HOME).read()
         val choices = placementActions(key, item, member).toMutableList()
         if (!locked()) choices += menuItem("select") { beginSelection(drawer, member, DrawerDrag(key, item?.optString("id"), member)) }
-        if (key.startsWith("web:")) choices += menuItem("edit") {
+        if (key.startsWith("web:") || key.startsWith("pin:") || key.startsWith("legacy:")) choices += menuItem("edit") {
             editAppCard(key)
+        }
+        if (key.startsWith("pin:")) {
+            val meta = importedTargets[key]
+            val parsed = parsePinKey(key)
+            val pkg = meta?.optString("packageName").orEmpty().ifBlank { parsed?.packageName.orEmpty() }
+            val serial = if (meta?.has("userSerial") == true) meta.optLong("userSerial", -1L) else (parsed?.userSerial ?: -1L)
+            if (pkg.isNotBlank() && serial >= 0L) {
+                val user = users.getUserForSerialNumber(serial) ?: Process.myUserHandle()
+                choices += menuItem("info") { openPackageInfo(pkg, user) }
+            }
         }
         if (app != null) {
             val name = app.info.applicationInfo.packageName
@@ -3873,7 +4122,7 @@ class HomeActivity : BaseActivity() {
             return
         }
         invalidateIcon(key)
-        if (key.startsWith("web:")) {
+        if (key.startsWith("web:") || key.startsWith("pin:") || key.startsWith("legacy:")) {
             val id = folderId
             val drawer = folderDrawer
             folderDialog?.dismiss()
@@ -3922,9 +4171,13 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun openAppInfo(app: App) {
-        val packageName = app.info.componentName.packageName
-        runCatching { appsApi.startAppDetailsActivity(app.info.componentName, app.info.user, null, null) }
-            .onFailure { openSystem(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+        openPackageInfo(app.info.componentName.packageName, app.info.user, app.info.componentName)
+    }
+
+    private fun openPackageInfo(packageName: String, user: UserHandle, component: ComponentName? = null) {
+        val target = component ?: runCatching { appsApi.getActivityList(packageName, user)?.firstOrNull()?.componentName }.getOrNull()
+        if (target != null && runCatching { appsApi.startAppDetailsActivity(target, user, null, null) }.isSuccess) return
+        openSystem(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
     }
 
     private fun chooseHomePage(title: String, current: Int, action: (Int) -> Unit) {
@@ -3939,7 +4192,7 @@ class HomeActivity : BaseActivity() {
 
     private fun pickPage(item: JSONObject) {
         chooseHomePage(tr("Move to a page", "Переместить на страницу", "Кӯчондан ба саҳифа"),
-            if (item.optString("kind") == "dock") -1 else item.optInt("page")) { move(item, it) }
+            if (isDockItem(item)) -1 else item.optInt("page")) { move(item, it) }
     }
 
     private fun move(item: JSONObject, target: Int, dock: Boolean = false, before: String? = null): Boolean {
@@ -3949,13 +4202,14 @@ class HomeActivity : BaseActivity() {
         val id = item.optString("id")
         val source = all.firstOrNull { it.optString("id") == id } ?: return false
         val key = source.optString("key")
+        val isFolder = source.optString("kind") == "folder"
         val same = location(source, target, dock)
         if (same && before == null) {
             feedback(tr("Already on this page", "Уже на этой странице", "Аллакай дар ин саҳифа аст"))
             return false
         }
-        if (dock && key.isBlank()) {
-            feedback(tr("Only shortcuts fit in the dock", "В док-бар можно перемещать только ярлыки", "Танҳо миёнабурҳоро ба лавҳа кӯчондан мумкин аст"))
+        if (dock && key.isBlank() && !isFolder) {
+            feedback(tr("Only shortcuts and folders fit in the dock", "В док-бар можно перемещать только ярлыки и папки", "Танҳо миёнабурҳо ва ҷузвдонҳоро ба лавҳа кӯчондан мумкин аст"))
             return false
         }
         if (same) {
@@ -3978,15 +4232,15 @@ class HomeActivity : BaseActivity() {
         val rows = all.filterNot { it.optString("id") == id }.toMutableList()
         if (!available(rows, key, target, dock, itemCells(source))) return false
         val targetKind = when {
+            isFolder -> "folder"
             dock -> "dock"
-            source.optString("kind") != "dock" -> source.optString("kind")
-            key.startsWith("action:") -> "action"
-            key.startsWith("web:") -> "web_shortcut"
-            else -> "app"
+            !isDockItem(source) -> source.optString("kind")
+            else -> shortcutKindForKey(key, false)
         }
         val updated = JSONObject(source.toString()).put("page", target).put("kind", targetKind).apply {
             remove("row")
             remove("col")
+            if (dock && isFolder) put("dock", true) else remove("dock")
         }
         val place = rows.indexOfFirst { before != null && it.optString("id") == before }
         rows.add(if (place < 0) rows.size else place, updated)
@@ -3998,7 +4252,9 @@ class HomeActivity : BaseActivity() {
     private fun removeItem(item: JSONObject) {
         if (locked()) return
         if (item.optString("kind") == "widget" && item.has("widgetId")) {
-            runCatching { host.deleteAppWidgetId(item.optInt("widgetId")) }.onFailure { Diagnostics.failure("Widget", it) }
+            val widgetId = item.optInt("widgetId")
+            widgetViews.remove(widgetId)
+            runCatching { host.deleteAppWidgetId(widgetId) }.onFailure { Diagnostics.failure("Widget", it) }
         }
         saveItems(itemRows().filterNot { it.optString("id") == item.optString("id") })
         Diagnostics.event("Layout", "Removed ${item.optString("kind")}", itemLabel(item))
@@ -4013,7 +4269,7 @@ class HomeActivity : BaseActivity() {
         if (locked()) return
         val rows = itemRows()
         val at = item.optInt("page")
-        val dock = item.optString("kind") == "dock"
+        val dock = isDockItem(item)
         val grid = CellMap(rows.filter { location(it, at, dock) },
             if (dock) dockRows() else homeRows(), if (dock) dockColumns() else homeColumns())
         val to = grid.shift(item, direction)
@@ -4191,7 +4447,11 @@ class HomeActivity : BaseActivity() {
             val drop = folderDrop(source, item, false)
             return commitGroup(GroupTarget.Folder(drop, drop.remaining.size))
         }
-        if (zone.dock || item.optString("kind") == "widget") {
+        if (item.optString("kind") == "widget") {
+            feedback(tr("Choose a free cell or folder", "Выберите свободную ячейку или папку", "Хонаи холӣ ё ҷузвдонро интихоб кунед"))
+            return false
+        }
+        if (zone.dock) {
             feedback(tr("Choose a free cell or folder", "Выберите свободную ячейку или папку", "Хонаи холӣ ё ҷузвдонро интихоб кунед"))
             return false
         }
@@ -4322,14 +4582,15 @@ class HomeActivity : BaseActivity() {
     private var pickerDialog: Dialog? = null
 
     private fun widgetSize(info: AppWidgetProviderInfo): Pair<Int,Int> {
-        val width = if (Build.VERSION.SDK_INT >= 31 && info.targetCellWidth > 0) info.targetCellWidth
-            else (info.minWidth + dp(54)) / dp(55)
-        val height = if (Build.VERSION.SDK_INT >= 31 && info.targetCellHeight > 0) info.targetCellHeight
-            else (info.minHeight + dp(68)) / dp(69)
-        return width.coerceIn(1,homeColumns()) to height.coerceIn(1,minOf(5,homeRows()))
+        val targetW = if (Build.VERSION.SDK_INT >= 31) info.targetCellWidth else 0
+        val targetH = if (Build.VERSION.SDK_INT >= 31) info.targetCellHeight else 0
+        return computeWidgetSpan(
+            info.minWidth, info.minHeight, targetW, targetH,
+            resources.displayMetrics.density, homeColumns(), minOf(5, homeRows())
+        )
     }
 
-    private fun chooseWidget(item: JSONObject? = null) {
+    private fun chooseWidget(item: JSONObject? = null, forceDock: Boolean = false) {
         if (locked() || pickerDialog != null) return
         val dialog = fullScreenDialog()
         pickerDialog = dialog
@@ -4351,9 +4612,21 @@ class HomeActivity : BaseActivity() {
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             applyNavigationAppearance(this)
         }
-        fun bind(info: AppWidgetProviderInfo) {
-            Diagnostics.event("Widget", "Bind reconnect=${item != null}", info.provider.flattenToString())
+        fun bind(info: AppWidgetProviderInfo, dock: Boolean) {
+            Diagnostics.event("Widget", "Bind reconnect=${item != null} dock=$dock", info.provider.flattenToString())
+            if (dock && item == null) {
+                val (baseW, baseH) = widgetSize(info)
+                val w = baseW.coerceIn(1, dockColumns())
+                val h = baseH.coerceIn(1, dockRows())
+                if (findFreeDockWidgetSlot(itemRows(), dockPage, dockPages(), dockRows(), dockColumns(), w, h) == null) {
+                    feedback(tr("Not enough space in the dock for this widget",
+                        "В док-баре недостаточно места для этого виджета",
+                        "Дар лавҳа барои ин виҷет ҷойи холӣ намерасад"))
+                    return
+                }
+            }
             reconnecting = item?.optString("id")
+            pendingWidgetDock = if (item != null) isDockItem(item) else dock
             pendingWidget = host.allocateAppWidgetId()
             if (widgetManager.bindAppWidgetIdIfAllowed(pendingWidget, info.profile, info.provider, null)) configureWidget()
             else {
@@ -4363,6 +4636,27 @@ class HomeActivity : BaseActivity() {
                 @Suppress("DEPRECATION")
                 runCatching { startActivityForResult(bind, 90) }.onFailure { Diagnostics.failure("Widget", it); discardWidget() }
             }
+        }
+        fun chooseDestination(info: AppWidgetProviderInfo) {
+            if (item != null) {
+                bind(info, isDockItem(item))
+                return
+            }
+            if (forceDock) {
+                bind(info, true)
+                return
+            }
+            if (!Store.bool("dock", true)) {
+                bind(info, false)
+                return
+            }
+            choose(
+                tr("Where to place the widget?", "Куда разместить виджет?", "Виҷетро куҷо ҷойгир кунем?"),
+                listOf(
+                    tr("Home screen", "На рабочий стол", "Ба мизи корӣ"),
+                    tr("Dock", "В док-бар", "Ба лавҳа")
+                )
+            ) { choice -> bind(info, choice == 1) }
         }
         val requested = when (item?.optString("label")) {
             "Samsung Music" -> "com.sec.android.app.music"
@@ -4385,10 +4679,10 @@ class HomeActivity : BaseActivity() {
                 body.removeView(loading)
                 if (previous != null) {
                     dialog.dismiss()
-                    bind(previous.info)
+                    bind(previous.info, isDockItem(item!!))
                 } else WidgetCatalogue(this, iconLoads) { info ->
                     dialog.dismiss()
-                    bind(info)
+                    chooseDestination(info)
                 }.install(body,entries)
             }
         }
@@ -4409,41 +4703,85 @@ class HomeActivity : BaseActivity() {
     private fun discardWidget() {
         if (pendingWidget != -1) runCatching { host.deleteAppWidgetId(pendingWidget) }.onFailure { Diagnostics.failure("Widget", it) }
         pendingWidget = -1
+        pendingWidgetDock = false
         reconnecting = null
     }
 
     private fun saveWidget() {
         val info = widgetManager.getAppWidgetInfo(pendingWidget)
         if (info == null) { discardWidget(); return }
-        val (width,height) = widgetSize(info)
-        val item = JSONObject().put("id", UUID.randomUUID().toString()).put("page", page.coerceAtLeast(0)).put("kind", "widget")
-            .put("widgetId", pendingWidget).put("width", width).put("height", height)
-            .put("label", info.loadLabel(packageManager)).put("provider", info.provider.flattenToString())
-            .put("widgetProfile",users.getSerialNumberForUser(info.profile))
-        val current = itemRows()
-        val original = current.firstOrNull { it.optString("id") == reconnecting }
+        val (baseW, baseH) = widgetSize(info)
+        val widgetId = pendingWidget
+        val placeInDock = pendingWidgetDock
+        val reconnectId = reconnecting
         pendingWidget = -1
+        pendingWidgetDock = false
         reconnecting = null
-        if (original == null) {
-            if (!available(current, "", item.optInt("page"), false, itemCells(item))) {
-                runCatching { host.deleteAppWidgetId(item.optInt("widgetId")) }.onFailure { Diagnostics.failure("Widget", it) }
-                return
-            }
-            saveItems(current + item)
-        } else {
-            listOf("id", "page", "width", "height", "row", "col").forEach { name ->
+        val label = info.loadLabel(packageManager).toString()
+        val item = JSONObject().put("id", UUID.randomUUID().toString()).put("kind", "widget")
+            .put("widgetId", widgetId)
+            .put("label", label).put("provider", info.provider.flattenToString())
+            .put("widgetProfile", users.getSerialNumberForUser(info.profile))
+        val current = itemRows()
+        val original = current.firstOrNull { it.optString("id") == reconnectId }
+        if (original != null) {
+            listOf("id", "page", "width", "height", "row", "col", "dock").forEach { name ->
                 if (original.has(name)) item.put(name, original.get(name))
             }
             saveItems(current.map { if (it.optString("id") == original.optString("id")) item else it })
+            return
         }
+        if (placeInDock) {
+            val w = baseW.coerceIn(1, dockColumns())
+            val h = baseH.coerceIn(1, dockRows())
+            val slot = findFreeDockWidgetSlot(current, dockPage, dockPages(), dockRows(), dockColumns(), w, h)
+            if (slot == null) {
+                runCatching { host.deleteAppWidgetId(widgetId) }.onFailure { Diagnostics.failure("Widget", it) }
+                feedback(tr("Not enough space in the dock for this widget",
+                    "В док-баре недостаточно места для этого виджета",
+                    "Дар лавҳа барои ин виҷет ҷойи холӣ намерасад"))
+                return
+            }
+            CellMap(current.filter { location(it, slot.page, true) }, dockRows(), dockColumns()).pin()
+            item.put("dock", true).put("page", slot.page)
+                .put("row", slot.cell.row).put("col", slot.cell.col)
+                .put("width", w).put("height", h)
+            dockPage = slot.page
+            saveItems(current + item)
+            rebuildDock()
+            feedback(tr("Widget “$label” added to the dock", "Виджет «$label» добавлен в док-бар",
+                "Виҷети «$label» ба лавҳа илова шуд"))
+            return
+        }
+        val slot = findFreeHomeArea(current, page.coerceAtLeast(0), pages, homeRows(), homeColumns(), baseW, baseH)
+        if (slot == null) {
+            runCatching { host.deleteAppWidgetId(widgetId) }.onFailure { Diagnostics.failure("Widget", it) }
+            feedback(tr("This page is full", "На этой странице нет места", "Ин саҳифа пур аст"))
+            return
+        }
+        if (slot.page < pages) {
+            CellMap(current.filter { location(it, slot.page, false) }, homeRows(), homeColumns()).pin()
+        }
+        item.put("page", slot.page)
+            .put("row", slot.cell.row).put("col", slot.cell.col)
+            .put("width", baseW).put("height", baseH)
+        page = slot.page
+        saveItems(current + item)
+        feedback(widgetAddedMessage(this, label))
     }
 
     private val widgetViews = mutableMapOf<Int, WeakReference<AppWidgetHostView>>()
 
-    private fun resizeHost(widget: AppWidgetHostView, width: Int, height: Int) {
-        val area = resources.configuration.screenWidthDp - Store.int("margin", 12) * 2
-        val widthDp = (area * width / homeColumns()).coerceAtLeast(1)
-        val heightDp = (Store.int("iconSize",54).coerceIn(24,68) + 36) * height
+    private fun resizeHost(widget: AppWidgetHostView, width: Int, height: Int, dock: Boolean = false) {
+        val cols = if (dock) dockColumns() else homeColumns()
+        val area = resources.configuration.screenWidthDp - if (dock) 16 else Store.int("margin", 12) * 2
+        val widthDp = (area * width / cols).coerceAtLeast(1)
+        val heightDp = if (dock) {
+            val rowDp = Store.int("dockHeight", 74).coerceIn(60, 120)
+            rowDp * height
+        } else {
+            (Store.int("iconSize", 54).coerceIn(24, 68) + 36) * height
+        }
         applyWidgetSize(widget, widthDp, heightDp)
     }
 
@@ -4574,25 +4912,40 @@ class HomeActivity : BaseActivity() {
         val padding = if (Store.bool("fullWidgets")) android.graphics.Rect() else
             AppWidgetHostView.getDefaultPaddingForWidget(this,requireNotNull(info).provider,null)
         widget.setPadding(padding.left,padding.top,padding.right,padding.bottom)
-        if (reused == null) widget.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-                val widthPx = right - left
-                val heightPx = bottom - top
-                if (widthPx > 0 && heightPx > 0 && (widthPx != oldRight - oldLeft || heightPx != oldBottom - oldTop)) {
-                    val density = resources.displayMetrics.density
-                    widget.post { applyWidgetSize(widget, (widthPx / density).toInt(), (heightPx / density).toInt()) }
-                }
+        val inDock = isDockItem(item)
+        val layoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val widthPx = right - left
+            val heightPx = bottom - top
+            if (widthPx > 0 && heightPx > 0 && (widthPx != oldRight - oldLeft || heightPx != oldBottom - oldTop)) {
+                val density = resources.displayMetrics.density
+                widget.post { applyWidgetSize(widget, (widthPx / density).toInt(), (heightPx / density).toInt()) }
             }
+        }
+        if (reused == null) widget.addOnLayoutChangeListener(layoutListener)
+        else widget.post {
+            if (widget.isAttachedToWindow && widget.width > 0 && widget.height > 0) {
+                val density = resources.displayMetrics.density
+                applyWidgetSize(widget, (widget.width / density).toInt(), (widget.height / density).toInt())
+            }
+        }
+        val minHeightPx = if (inDock && info != null && info.minResizeHeight > 0 &&
+            (info.resizeMode and AppWidgetProviderInfo.RESIZE_VERTICAL) != 0) {
+            minOf(info.minHeight, info.minResizeHeight) + widget.paddingTop + widget.paddingBottom
+        } else {
+            (info?.minHeight ?: 0) + widget.paddingTop + widget.paddingBottom
+        }
+        val widgetDescription = if (inDock) "$label, " + tr("Dock widget", "Виджет в док-баре", "Виҷет дар лавҳа") else label
         return WidgetFrame().apply {
-            minimumHeight = (info?.minHeight ?: 0) + widget.paddingTop + widget.paddingBottom
+            minimumHeight = minHeightPx
             addView(widget, FrameLayout.LayoutParams(-1,-1))
             if (!locked()) {
                 isFocusable = true
-                contentDescription = label
+                contentDescription = widgetDescription
                 setOnLongClickListener { widgetMenu(item, label); true }
                 customActions(this, widgetActions(item, label, direct = true))
             }
             if (!locked() && Store.bool("widgetActionsButton")) addView(iconButton(R.drawable.ui_settings,
-                "$label, " + tr("Widget actions", "Действия с виджетом", "Амалҳои виҷет")) { widgetMenu(item, label) },
+                "$widgetDescription, " + tr("Widget actions", "Действия с виджетом", "Амалҳои виҷет")) { widgetMenu(item, label) },
                 FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM or Gravity.END))
         }
     }
@@ -4641,20 +4994,130 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun widgetActions(item: JSONObject, name: String, direct: Boolean): List<Pair<String, () -> Unit>> {
+        val inDock = isDockItem(item)
         val actions = mutableListOf(
             tr("Resize", "Изменить размер", "Тағйири андоза") to {
                 val mode = Store.text("widgetResizeMode", "auto")
                 if (mode == "dialog" || direct || mode == "auto" && screenReaderActive()) resizeWidgetDialog(item)
                 else resizeWidgetFrame(item, name)
-            },
-            tr("Move to a page", "Переместить на страницу", "Кӯчондан ба саҳифа") to { pickPage(item) },
-            tr("Remove widget", "Убрать виджет", "Ҳазфи виҷет") to { removeItem(item) }
+            }
         )
-        if (item.optBoolean("builtInClock")) {
-            actions.add(0, tr("Choose a row", "Выбрать строку", "Интихоби сатр") to { chooseClockRow(item) })
+        if (inDock) {
+            val dockPageCount = dockPages()
+            if (dockPageCount > 1) {
+                actions += tr("Move to a dock page", "Переместить на страницу док-бара", "Кӯчондан ба саҳифаи лавҳа") to {
+                    choose(
+                        tr("Dock page", "Страница док-бара", "Саҳифаи лавҳа"),
+                        (1..dockPageCount).map { tr("Page $it", "Страница $it", "Саҳифаи $it") },
+                        item.optInt("page")
+                    ) { target -> moveWidgetToDockPage(item, target) }
+                }
+            }
+            actions += tr("Move to home screen", "Переместить на рабочий стол", "Кӯчондан ба мизи корӣ") to {
+                chooseHomePage(tr("Move to home screen", "Переместить на рабочий стол", "Кӯчондан ба мизи корӣ"), page) { target ->
+                    moveWidgetToHome(item, target)
+                }
+            }
+        } else {
+            if (item.optBoolean("builtInClock")) {
+                actions.add(0, tr("Choose a row", "Выбрать строку", "Интихоби сатр") to { chooseClockRow(item) })
+            }
+            actions += tr("Move to a page", "Переместить на страницу", "Кӯчондан ба саҳифа") to { pickPage(item) }
+            if (Store.bool("dock", true) && !item.optBoolean("builtInClock")) {
+                actions += tr("Move to the dock", "Переместить в док-бар", "Кӯчондан ба лавҳаи поён") to {
+                    moveWidgetToDock(item)
+                }
+            }
         }
+        actions += tr("Remove widget", "Убрать виджет", "Ҳазфи виҷет") to { removeItem(item) }
         if (direct) actions += tr("Widget actions", "Действия с виджетом", "Амалҳои виҷет") to { widgetMenu(item, name) }
         return actions
+    }
+
+    private fun moveWidgetToDock(item: JSONObject) {
+        if (locked()) return
+        val rows = itemRows()
+        val source = rows.firstOrNull { it.optString("id") == item.optString("id") } ?: return
+        val label = itemLabel(source)
+        val w = source.optInt("width", 1).coerceIn(1, dockColumns())
+        val h = source.optInt("height", 1).coerceIn(1, dockRows())
+        val slot = findFreeDockWidgetSlot(rows.filterNot { it === source }, dockPage, dockPages(), dockRows(), dockColumns(), w, h)
+        if (slot == null) {
+            feedback(tr("Not enough space in the dock for this widget",
+                "В док-баре недостаточно места для этого виджета",
+                "Дар лавҳа барои ин виҷет ҷойи холӣ намерасад"))
+            return
+        }
+        CellMap(rows.filter { location(it, source.optInt("page"), false) }, homeRows(), homeColumns()).pin()
+        CellMap(rows.filter { location(it, slot.page, true) }, dockRows(), dockColumns()).pin()
+        source.put("dock", true).put("page", slot.page)
+            .put("row", slot.cell.row).put("col", slot.cell.col)
+            .put("width", w).put("height", h)
+        dockPage = slot.page
+        saveItems(rows)
+        rebuildDock()
+        feedback(tr("Widget “$label” moved to the dock", "Виджет «$label» перемещён в док-бар",
+            "Виҷети «$label» ба лавҳа кӯчонда шуд"))
+    }
+
+    private fun moveWidgetToDockPage(item: JSONObject, targetPage: Int) {
+        if (locked() || targetPage !in 0 until dockPages()) return
+        val rows = itemRows()
+        val source = rows.firstOrNull { it.optString("id") == item.optString("id") } ?: return
+        if (source.optInt("page") == targetPage) {
+            feedback(tr("Already on this page", "Уже на этой странице", "Аллакай дар ин саҳифа аст"))
+            return
+        }
+        val label = itemLabel(source)
+        val w = source.optInt("width", 1).coerceIn(1, dockColumns())
+        val h = source.optInt("height", 1).coerceIn(1, dockRows())
+        val targetGrid = CellMap(rows.filter { location(it, targetPage, true) }, dockRows(), dockColumns())
+        val cell = targetGrid.findSpace(w, h, dockRows())
+        if (cell == null) {
+            feedback(tr("Not enough space on this dock page",
+                "На этой странице док-бара недостаточно места",
+                "Дар ин саҳифаи лавҳа ҷойи холӣ намерасад"))
+            return
+        }
+        CellMap(rows.filter { location(it, source.optInt("page"), true) }, dockRows(), dockColumns()).pin()
+        targetGrid.pin()
+        source.put("dock", true).put("page", targetPage)
+            .put("row", cell.row).put("col", cell.col)
+            .put("width", w).put("height", h)
+        dockPage = targetPage
+        saveItems(rows)
+        rebuildDock()
+        val num = targetPage + 1
+        feedback(tr("Widget “$label” moved to dock page $num", "Виджет «$label» перемещён на страницу $num док-бара",
+            "Виҷети «$label» ба саҳифаи $num-и лавҳа кӯчонда шуд"))
+    }
+
+    private fun moveWidgetToHome(item: JSONObject, targetPage: Int) {
+        if (locked() || targetPage !in 0 until minOf(20, pages + 1)) return
+        val rows = itemRows()
+        val source = rows.firstOrNull { it.optString("id") == item.optString("id") } ?: return
+        val label = itemLabel(source)
+        val w = source.optInt("width", 1).coerceIn(1, homeColumns())
+        val h = source.optInt("height", 1).coerceIn(1, minOf(5, homeRows()))
+        val cell = if (targetPage < pages) {
+            CellMap(rows.filter { location(it, targetPage, false) }, homeRows(), homeColumns()).findSpace(w, h, homeRows())
+        } else PocoLayout.Cell(0, 0, w, h)
+        if (cell == null) {
+            feedback(tr("Not enough space on this page", "На этой странице нет места", "Дар ин саҳифа ҷой нест"))
+            return
+        }
+        CellMap(rows.filter { location(it, source.optInt("page"), true) }, dockRows(), dockColumns()).pin()
+        if (targetPage < pages) {
+            CellMap(rows.filter { location(it, targetPage, false) }, homeRows(), homeColumns()).pin()
+        }
+        source.remove("dock")
+        source.put("page", targetPage).put("row", cell.row).put("col", cell.col)
+            .put("width", w).put("height", h)
+        page = targetPage
+        saveItems(rows)
+        val num = targetPage + 1
+        feedback(tr("Widget “$label” moved to home, page $num", "Виджет «$label» перемещён на рабочий стол, страница $num",
+            "Виҷети «$label» ба мизи корӣ, саҳифаи $num кӯчонда шуд"))
     }
 
     private fun widgetMenu(item: JSONObject, name: String) {
@@ -4665,8 +5128,12 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun resizeWidgetDialog(item: JSONObject) {
-        number(tr("Widget width", "Ширина виджета", "Паҳнои виҷет"), item.optInt("width", 2).coerceIn(1, homeColumns()), 1..homeColumns()) { width ->
-            number(tr("Widget height", "Высота виджета", "Баландии виҷет"), item.optInt("height", 2).coerceIn(1, 5), 1..5) { height ->
+        val inDock = isDockItem(item)
+        val maxW = if (inDock) dockColumns() else homeColumns()
+        val maxH = if (inDock) dockRows() else minOf(5, homeRows())
+        number(tr("Widget width", "Ширина виджета", "Паҳнои виҷет"), item.optInt("width", if (inDock) 1 else 2).coerceIn(1, maxW), 1..maxW) { width ->
+            if (maxH <= 1) saveWidgetSize(item, width, 1, "dialog")
+            else number(tr("Widget height", "Высота виджета", "Баландии виҷет"), item.optInt("height", if (inDock) 1 else 2).coerceIn(1, maxH), 1..maxH) { height ->
                 saveWidgetSize(item, width, height, "dialog")
             }
         }
@@ -4676,24 +5143,34 @@ class HomeActivity : BaseActivity() {
         val id = item.optString("id")
         val rows = itemRows()
         val source = rows.firstOrNull { it.optString("id") == id } ?: return
-        val grid = CellMap(rows.filter { location(it, source.optInt("page"), false) }, homeRows(), homeColumns())
-        if (!grid.fitsResize(source, width, height)) {
-            widgetViews[source.optInt("widgetId")]?.get()?.let { resizeHost(it, source.optInt("width", 2), source.optInt("height", 2)) }
+        val inDock = isDockItem(source)
+        val gridRows = if (inDock) dockRows() else homeRows()
+        val gridCols = if (inDock) dockColumns() else homeColumns()
+        val grid = CellMap(rows.filter { location(it, source.optInt("page"), inDock) }, gridRows, gridCols)
+        val nextCell = grid.findResizeCell(source, width, height)
+        if (nextCell == null) {
+            widgetViews[source.optInt("widgetId")]?.get()?.let {
+                resizeHost(it, source.optInt("width", if (inDock) 1 else 2), source.optInt("height", if (inDock) 1 else 2), inDock)
+            }
             feedback(tr("Not enough space. Move nearby items first.", "Недостаточно места. Сначала переместите соседние значки.", "Ҷой нест. Аввал нишонаҳои ҳамсояро кӯчонед."))
             return
         }
         grid.pin()
-        source.put("width", width).put("height", height)
+        source.put("row", nextCell.row).put("col", nextCell.col).put("width", width).put("height", height)
         saveItems(rows)
-        Diagnostics.event("Widget", "Resize ${width}x$height method=$method", item.optString("provider"))
+        Diagnostics.event("Widget", "Resize ${width}x$height dock=$inDock method=$method", item.optString("provider"))
         feedback(tr("Widget size: $width by $height", "Размер виджета $width на $height", "Андозаи виҷет $width ба $height"))
     }
 
     private fun resizeWidgetFrame(item: JSONObject, label: String) {
+        val inDock = isDockItem(item)
+        val maxW = if (inDock) dockColumns() else homeColumns()
+        val maxH = if (inDock) dockRows() else minOf(5, homeRows())
         val dialog = Dialog(this)
         val area = FrameLayout(this).apply { setBackgroundColor(0x90000000.toInt()) }
         val widget = widgetViews[item.optInt("widgetId")]?.get()?.takeIf { it.isAttachedToWindow }
-        val oldSize = item.optInt("width", 2).coerceIn(1, homeColumns()) to item.optInt("height", 2).coerceIn(1, 5)
+        val oldSize = item.optInt("width", if (inDock) 1 else 2).coerceIn(1, maxW) to
+            item.optInt("height", if (inDock) 1 else 2).coerceIn(1, maxH)
         var size = oldSize
         val frame = FrameLayout(this).apply {
             isClickable = true
@@ -4711,7 +5188,7 @@ class HomeActivity : BaseActivity() {
         area.addView(done, FrameLayout.LayoutParams(dp(144), dp(48), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
             .apply { topMargin = dp(20) })
         val scale = {
-            ((area.width - dp(24)).coerceAtLeast(dp(32)) / homeColumns()) to ((area.height - dp(125)).coerceAtLeast(dp(120)) / 5)
+            ((area.width - dp(24)).coerceAtLeast(dp(32)) / maxW) to ((area.height - dp(125)).coerceAtLeast(dp(120)) / maxH.coerceAtLeast(1))
         }
         fun updateFrame() {
             val (cellWidth, cellHeight) = scale()
@@ -4737,12 +5214,12 @@ class HomeActivity : BaseActivity() {
                         val (column, row) = scale()
                         val fraction = (position - start) * sign / ((if (horizontal) column else row) / 2f)
                         val change = kotlin.math.round(fraction).toInt()
-                        val next = if (horizontal) (original.first + change).coerceIn(1, homeColumns()) to original.second
-                            else original.first to (original.second + change).coerceIn(1, 5)
+                        val next = if (horizontal) (original.first + change).coerceIn(1, maxW) to original.second
+                            else original.first to (original.second + change).coerceIn(1, maxH)
                         if (size != next) {
                             size = next
                             updateFrame()
-                            widget?.let { resizeHost(it, size.first, size.second) }
+                            widget?.let { resizeHost(it, size.first, size.second, inDock) }
                         }
                     }
                     MotionEvent.ACTION_UP -> handle.performClick()
@@ -4970,7 +5447,10 @@ class HomeActivity : BaseActivity() {
                 registerPosition(event, true)
                 val bounds = android.graphics.Rect()
                 val desk = root?.getGlobalVisibleRect(bounds) == true
-                gestureFromBottom = desk && gestureStartY >= bounds.bottom - dp(if (Store.bool("dock", true)) 135 else 24)
+                val dockBounds = dockContainer?.let(::onScreen)
+                val bottomZone = if (dockBounds != null) maxOf(dp(135), bounds.bottom - dockBounds.top)
+                    else dp(if (Store.bool("dock", true)) 135 else 24)
+                gestureFromBottom = desk && gestureStartY >= bounds.bottom - bottomZone
                 val list = if (applications) drawerList else null
                 drawerAtTop = list != null && !list.canScrollVertically(-1) &&
                     list.getGlobalVisibleRect(bounds) && bounds.contains(event.rawX.toInt(), event.rawY.toInt())
@@ -5061,5 +5541,43 @@ class HomeActivity : BaseActivity() {
             }
         }
         return super.dispatchTouchEvent(event)
+    }
+
+    private fun refreshExternalLayout(announcement: String?) {
+        if (isDestroyed || isFinishing) return
+        if (swiping()) {
+            settingsDue = true
+            return
+        }
+        if (!temporaryPage) {
+            val storedPages = Store.int("pages", 1).coerceIn(1, 20)
+            if (storedPages != pages) {
+                pages = storedPages
+                page = page.coerceIn(0, pages - 1)
+                render()
+            } else {
+                refreshSettings(iconsChanged = false)
+            }
+        } else {
+            refreshSettings(iconsChanged = false)
+        }
+        if (!announcement.isNullOrBlank() && !leftHome) {
+            @Suppress("DEPRECATION")
+            launcherMount?.announceForAccessibility(announcement)
+        }
+    }
+
+    companion object {
+        @Volatile private var activeInstance: WeakReference<HomeActivity>? = null
+
+        fun isInForeground(): Boolean {
+            val activity = activeInstance?.get() ?: return false
+            return !activity.isDestroyed && !activity.isFinishing && !activity.leftHome
+        }
+
+        fun notifyExternalLayoutChanged(announcement: String? = null) {
+            val activity = activeInstance?.get() ?: return
+            activity.runOnUiThread { activity.refreshExternalLayout(announcement) }
+        }
     }
 }
