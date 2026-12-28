@@ -6,7 +6,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
+import android.content.pm.ShortcutInfo
 import android.os.Build
+import android.os.UserManager
 import android.util.AtomicFile
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -14,12 +16,14 @@ import android.widget.Toast
 import com.tjlauncher.app.core.PocoLayout
 import com.tjlauncher.app.core.Store
 import com.tjlauncher.app.core.isDockItem
+import com.tjlauncher.app.core.jsonArray
 import com.tjlauncher.app.core.objects
 import com.tjlauncher.app.core.tr
 import com.tjlauncher.app.diagnostics.Diagnostics
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.util.UUID
 import kotlin.math.ceil
 
 internal fun hasShortcutMetadata(key: String): Boolean =
@@ -104,6 +108,80 @@ internal fun updateExistingPinShortcut(
         tab.optJSONObject("memberTargets")?.optJSONObject(key)?.let(::applyMeta)
     }
     return updated
+}
+
+internal enum class PinPlacement { ADDED, UPDATED, NO_SPACE, REJECTED }
+
+internal fun shortcutDisplayLabel(info: ShortcutInfo): String =
+    info.shortLabel?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+        ?: info.longLabel?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+        ?: info.`package`
+
+/**
+ * Stores a pinned shortcut on the home screen. [accept] pins the shortcut with the
+ * platform and runs only after a free cell has been found.
+ */
+internal fun placePinnedShortcut(
+    context: Context, info: ShortcutInfo, label: String, icon: Drawable?, iconSize: Int, accept: () -> Boolean
+): PinPlacement {
+    val app = context.applicationContext
+    val serial = app.getSystemService(UserManager::class.java).getSerialNumberForUser(info.userHandle)
+    val pkg = info.`package`
+    val key = formatPinKey(serial, pkg, info.id)
+    val iconFile = icon?.let { ShortcutIcons.saveDrawable(app, key, it, iconSize) }.orEmpty()
+    val rows = Store.array("home").objects().toMutableList()
+    val tabs = Store.array("tabs").objects().toMutableList()
+    if (hasPinShortcut(rows, tabs, key)) {
+        if (!accept()) return PinPlacement.REJECTED
+        updateExistingPinShortcut(rows, tabs, key, label, iconFile)
+        Store.writeSections("home" to rows.jsonArray(), "tabs" to tabs.jsonArray())
+        return PinPlacement.UPDATED
+    }
+    val pages = Store.int("pages", 1).coerceIn(1, 20)
+    val currentPage = Store.runtime.getInt("page", Store.int("defaultPage", 0)).coerceIn(0, pages - 1)
+    val homeRows = Store.int("homeRows", 5).coerceIn(2, 10)
+    val homeCols = Store.int("homeColumns", 4).coerceIn(2, 7)
+    val slot = findFreeHomeArea(rows, currentPage, pages, homeRows, homeCols, 1, 1)
+    if (slot == null) {
+        if (iconFile.isNotEmpty()) ShortcutIcons.deleteFile(app, iconFile)
+        return PinPlacement.NO_SPACE
+    }
+    if (!accept()) {
+        if (iconFile.isNotEmpty()) ShortcutIcons.deleteFile(app, iconFile)
+        return PinPlacement.REJECTED
+    }
+    if (slot.page < pages) {
+        CellMap(rows.filter { !isDockItem(it) && it.optInt("page") == slot.page }, homeRows, homeCols).pin()
+    }
+    val item = JSONObject()
+        .put("id", UUID.randomUUID().toString())
+        .put("kind", "pin_shortcut")
+        .put("key", key)
+        .put("page", slot.page)
+        .put("row", slot.cell.row)
+        .put("col", slot.cell.col)
+        .put("label", label)
+        .put("packageName", pkg)
+        .put("shortcutId", info.id)
+        .put("userSerial", serial)
+        .put("iconFile", iconFile)
+    val defaultPage = Store.int("defaultPage", 0).coerceIn(0, slot.pages - 1)
+    Store.writeLayout((rows + item).jsonArray(), null, slot.pages, defaultPage)
+    Diagnostics.event("PinShortcut", "Added page=${slot.page} r=${slot.cell.row} c=${slot.cell.col}", pkg)
+    return PinPlacement.ADDED
+}
+
+internal fun announcePinPlacement(context: Context, result: PinPlacement, label: String) {
+    val message = when (result) {
+        PinPlacement.ADDED, PinPlacement.UPDATED -> shortcutAddedMessage(context, label)
+        PinPlacement.NO_SPACE -> context.tr(
+            "No free space on the home screen", "На рабочем столе нет свободного места", "Дар мизи корӣ ҷойи холӣ нест"
+        )
+        PinPlacement.REJECTED -> context.tr(
+            "Could not add the shortcut", "Не удалось добавить ярлык", "Илова кардани миёнабур муяссар нашуд"
+        )
+    }
+    announceExternalShortcut(context, message)
 }
 
 internal fun hasLegacyDuplicate(rows: List<JSONObject>, tabs: List<JSONObject>, intentUri: String): Boolean {

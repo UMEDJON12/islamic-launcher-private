@@ -3433,6 +3433,7 @@ class HomeActivity : BaseActivity() {
             tr("Folder", "Папка", "Ҷузвдон") to { createFolder(false) },
             clockTitle() to { chooseClockRow() },
             tr("Widget", "Виджет", "Виҷет") to { chooseWidget() },
+            tr("App shortcut", "Ярлык приложения", "Миёнабури барнома") to { chooseShortcutConfig() },
             tr("Launcher action", "Действие лаунчера", "Амали лаунчер") to {
                 val actions = actionLabels().toList()
                 choose(tr("Launcher action", "Действие лаунчера", "Амали лаунчер"),actions.map { it.second }) {
@@ -3441,6 +3442,91 @@ class HomeActivity : BaseActivity() {
             }
         )
         choose(tr("Add to home", "Добавить на рабочий стол", "Илова ба мизи корӣ"), choices.map { it.first }) { choices[it].second() }
+    }
+
+    /** Pins a dynamic or manifest shortcut of an installed app, like dragging it out on stock launchers. */
+    private fun pinSystemShortcut(shortcut: ShortcutInfo) {
+        if (locked()) {
+            feedback(tr("Home screen layout is locked", "Разметка рабочего стола заблокирована", "Тарҳи мизи корӣ қулф аст"))
+            return
+        }
+        placeShortcutInfo(shortcut) {
+            runCatching {
+                if (!appsApi.hasShortcutHostPermission()) return@runCatching false
+                // pinShortcuts() replaces this launcher's pinned set for the package, so keep the existing ones.
+                val pinnedQuery = LauncherApps.ShortcutQuery().setPackage(shortcut.`package`)
+                    .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED)
+                val ids = appsApi.getShortcuts(pinnedQuery, shortcut.userHandle).orEmpty().map { it.id }.toMutableSet()
+                ids += shortcut.id
+                appsApi.pinShortcuts(shortcut.`package`, ids.toList(), shortcut.userHandle)
+                true
+            }.onFailure { Diagnostics.failure("PinShortcut", it) }.getOrDefault(false)
+        }
+    }
+
+    private fun placeShortcutInfo(shortcut: ShortcutInfo, accept: () -> Boolean) {
+        val label = shortcutDisplayLabel(shortcut)
+        val icon = runCatching { appsApi.getShortcutIconDrawable(shortcut, resources.displayMetrics.densityDpi) }.getOrNull()
+            ?: runCatching { packageManager.getApplicationIcon(shortcut.`package`) }.getOrNull()
+        val result = placePinnedShortcut(this, shortcut, label, icon, dp(64).coerceIn(64, 192), accept)
+        announcePinPlacement(this, result, label)
+    }
+
+    /** Lists apps that offer shortcuts through ACTION_CREATE_SHORTCUT, such as direct dial or payment shortcuts. */
+    private fun chooseShortcutConfig() {
+        if (locked() || executor.isShutdown) return
+        executor.execute {
+            val entries = users.userProfiles.flatMap { profile ->
+                runCatching { appsApi.getShortcutConfigActivityList(null, profile) }.getOrDefault(emptyList())
+            }.map { info ->
+                val app = runCatching { info.applicationInfo.loadLabel(packageManager).toString() }.getOrDefault(info.componentName.packageName)
+                val label = runCatching { info.label.toString() }.getOrNull()?.takeIf { it.isNotBlank() } ?: app
+                val profileName = if (info.user != Process.myUserHandle()) " (" + tr("Work", "Рабочий", "Корӣ") + ")" else ""
+                info to (if (label.equals(app, ignoreCase = true)) label else "$app: $label") + profileName
+            }.sortedBy { it.second.lowercase() }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (entries.isEmpty()) {
+                    feedback(tr("No apps offer shortcuts", "Нет приложений с ярлыками", "Барномаҳои дорои миёнабур нестанд"))
+                    return@runOnUiThread
+                }
+                choose(tr("App shortcut", "Ярлык приложения", "Миёнабури барнома"), entries.map { it.second }) {
+                    startShortcutConfig(entries[it].first)
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startShortcutConfig(info: LauncherActivityInfo) {
+        val sender = runCatching { appsApi.getShortcutConfigActivityIntent(info) }
+            .onFailure { Diagnostics.failure("ShortcutConfig", it) }.getOrNull()
+        val started = runCatching {
+            if (sender != null) startIntentSenderForResult(sender, 93, null, 0, 0, 0)
+            else startActivityForResult(Intent(Intent.ACTION_CREATE_SHORTCUT).setComponent(info.componentName), 93)
+        }.onFailure { Diagnostics.failure("ShortcutConfig", it) }.isSuccess
+        if (!started) message(tr("Could not open the shortcut screen", "Не удалось открыть экран ярлыка", "Экрани миёнабур кушода нашуд"))
+    }
+
+    private fun receiveShortcutConfig(data: Intent?) {
+        if (data == null) return
+        if (locked()) {
+            feedback(tr("Home screen layout is locked", "Разметка рабочего стола заблокирована", "Тарҳи мизи корӣ қулф аст"))
+            return
+        }
+        val request = runCatching { appsApi.getPinItemRequest(data) }.getOrNull()
+        if (request != null) {
+            val info = request.shortcutInfo
+            if (request.requestType != LauncherApps.PinItemRequest.REQUEST_TYPE_SHORTCUT || info == null || !request.isValid) {
+                message(tr("Could not add the shortcut", "Не удалось добавить ярлык", "Илова кардани миёнабур муяссар нашуд"))
+                return
+            }
+            placeShortcutInfo(info) {
+                runCatching { request.accept() }.onFailure { Diagnostics.failure("ShortcutConfig", it) }.getOrDefault(false)
+            }
+            return
+        }
+        installLegacyShortcut(applicationContext, data)
     }
 
     private fun createFolder(drawer: Boolean, initial: List<String> = emptyList(), sources: Set<String> = emptySet(), targetPage: Int = page.coerceAtLeast(0)) {
@@ -4069,8 +4155,17 @@ class HomeActivity : BaseActivity() {
                 val query = LauncherApps.ShortcutQuery().setPackage(name)
                     .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
                         LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED)
-                runCatching { appsApi.getShortcuts(query, user) }.getOrNull().orEmpty().filter { it.isEnabled }.forEach { shortcut ->
-                    choices += MenuAction("shortcuts", shortcut.shortLabel.toString()) { runCatching { appsApi.startShortcut(shortcut, null, null) }; Unit }
+                val systemShortcuts = runCatching { appsApi.getShortcuts(query, user) }.getOrNull().orEmpty().filter { it.isEnabled }
+                    .distinctBy { it.id }
+                systemShortcuts.forEach { shortcut ->
+                    choices += MenuAction("shortcuts", shortcutDisplayLabel(shortcut)) { runCatching { appsApi.startShortcut(shortcut, null, null) }; Unit }
+                }
+                if (systemShortcuts.isNotEmpty() && !locked()) {
+                    val title = tr("Add app shortcut to home", "Добавить системный ярлык на рабочий стол", "Илова кардани миёнабури система ба мизи корӣ")
+                    choices += MenuAction("shortcuts", title) {
+                        if (systemShortcuts.size == 1) pinSystemShortcut(systemShortcuts.first())
+                        else choose(title, systemShortcuts.map(::shortcutDisplayLabel)) { pinSystemShortcut(systemShortcuts[it]) }
+                    }
                 }
             }
             LauncherNotifications.badges[name to user]?.takeIf { Store.bool("badges") && !Store.bool("lock_${app.key}") && it.messages.isNotEmpty() }?.let { badge ->
@@ -5251,6 +5346,7 @@ class HomeActivity : BaseActivity() {
         when (requestCode) {
             90 -> if (resultCode == RESULT_OK) configureWidget() else discardWidget()
             91 -> if (resultCode == RESULT_OK) saveWidget() else discardWidget()
+            93 -> if (resultCode == RESULT_OK) receiveShortcutConfig(data)
             92 -> if (resultCode == RESULT_OK) {
                 val uri = data?.data ?: return
                 val key = iconTarget ?: return

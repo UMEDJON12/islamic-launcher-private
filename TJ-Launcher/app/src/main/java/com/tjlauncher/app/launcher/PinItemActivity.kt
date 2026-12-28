@@ -27,12 +27,27 @@ import java.util.UUID
 class PinItemActivity : BaseActivity() {
     private var dialog: AlertDialog? = null
     private var handled = false
+    private var pendingWidget: PendingWidget? = null
+    private val widgetHost by lazy { AppWidgetHost(applicationContext, 174) }
 
     override val darkThemeRes: Int get() = R.style.DarkPinDialogTheme
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+        val restoredWidget = savedInstanceState?.getInt(STATE_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            ?: AppWidgetManager.INVALID_APPWIDGET_ID
+        if (restoredWidget != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            // The widget configuration screen is still open. Wait for its result.
+            handled = true
+            pendingWidget = PendingWidget(
+                restoredWidget,
+                savedInstanceState?.getString(STATE_WIDGET_LABEL).orEmpty(),
+                savedInstanceState?.getInt(STATE_WIDGET_WIDTH, 1) ?: 1,
+                savedInstanceState?.getInt(STATE_WIDGET_HEIGHT, 1) ?: 1
+            )
+            return
+        }
         val appsApi = getSystemService(LauncherApps::class.java)
         val request = runCatching { appsApi.getPinItemRequest(intent) }.getOrNull()
         if (request == null || !request.isValid) {
@@ -108,7 +123,7 @@ class PinItemActivity : BaseActivity() {
             .setPositiveButton(title) { _, _ -> acceptShortcut(request, info, label, icon) }
             .setOnCancelListener { finish() }
             .create()
-        built.setOnDismissListener { if (!isFinishing) finish() }
+        built.setOnDismissListener { if (!isFinishing && pendingWidget == null) finish() }
         dialog = built
         built.show()
         built.window?.let { applyNavigationAppearance(it) }
@@ -125,67 +140,10 @@ class PinItemActivity : BaseActivity() {
             return
         }
         handled = true
-        val users = getSystemService(UserManager::class.java)
-        val serial = users.getSerialNumberForUser(info.userHandle)
-        val pkg = info.`package`
-        val key = formatPinKey(serial, pkg, info.id)
-        val iconFile = icon?.let {
-            ShortcutIcons.saveDrawable(applicationContext, key, it, dp(64).coerceIn(64, 192))
-        }.orEmpty()
-        val rows = Store.array("home").objects().toMutableList()
-        val tabs = Store.array("tabs").objects().toMutableList()
-        val existing = hasPinShortcut(rows, tabs, key)
-        if (existing) {
-            val accepted = runCatching { request.accept() }.onFailure { Diagnostics.failure("PinShortcut", it) }
-                .getOrDefault(false)
-            if (accepted) {
-                updateExistingPinShortcut(rows, tabs, key, label, iconFile)
-                Store.writeSections("home" to rows.jsonArray(), "tabs" to tabs.jsonArray())
-                announceExternalShortcut(this, shortcutAddedMessage(this, label))
-            }
-            finish()
-            return
+        val result = placePinnedShortcut(this, info, label, icon, dp(64).coerceIn(64, 192)) {
+            runCatching { request.accept() }.onFailure { Diagnostics.failure("PinShortcut", it) }.getOrDefault(false)
         }
-        val pages = Store.int("pages", 1).coerceIn(1, 20)
-        val currentPage = Store.runtime.getInt("page", Store.int("defaultPage", 0)).coerceIn(0, pages - 1)
-        val homeRows = Store.int("homeRows", 5).coerceIn(2, 10)
-        val homeCols = Store.int("homeColumns", 4).coerceIn(2, 7)
-        val slot = findFreeHomeArea(rows, currentPage, pages, homeRows, homeCols, 1, 1)
-        if (slot == null) {
-            if (iconFile.isNotEmpty()) ShortcutIcons.deleteFile(applicationContext, iconFile)
-            announceExternalShortcut(
-                this,
-                tr("No free space on the home screen", "На рабочем столе нет свободного места", "Дар мизи корӣ ҷойи холӣ нест")
-            )
-            finish()
-            return
-        }
-        val accepted = runCatching { request.accept() }.onFailure { Diagnostics.failure("PinShortcut", it) }
-            .getOrDefault(false)
-        if (!accepted) {
-            if (iconFile.isNotEmpty()) ShortcutIcons.deleteFile(applicationContext, iconFile)
-            finish()
-            return
-        }
-        if (slot.page < pages) {
-            CellMap(rows.filter { !isDockItem(it) && it.optInt("page") == slot.page }, homeRows, homeCols).pin()
-        }
-        val item = JSONObject()
-            .put("id", UUID.randomUUID().toString())
-            .put("kind", "pin_shortcut")
-            .put("key", key)
-            .put("page", slot.page)
-            .put("row", slot.cell.row)
-            .put("col", slot.cell.col)
-            .put("label", label)
-            .put("packageName", pkg)
-            .put("shortcutId", info.id)
-            .put("userSerial", serial)
-            .put("iconFile", iconFile)
-        val defaultPage = Store.int("defaultPage", 0).coerceIn(0, slot.pages - 1)
-        Store.writeLayout((rows + item).jsonArray(), null, slot.pages, defaultPage)
-        Diagnostics.event("PinShortcut", "Added page=${slot.page} r=${slot.cell.row} c=${slot.cell.col}", pkg)
-        announceExternalShortcut(this, shortcutAddedMessage(this, label))
+        announcePinPlacement(this, result, label)
         finish()
     }
 
@@ -218,7 +176,7 @@ class PinItemActivity : BaseActivity() {
             .setPositiveButton(tr("Add", "Добавить", "Илова")) { _, _ -> acceptWidget(request, info, widgetLabel, w, h) }
             .setOnCancelListener { finish() }
             .create()
-        built.setOnDismissListener { if (!isFinishing) finish() }
+        built.setOnDismissListener { if (!isFinishing && pendingWidget == null) finish() }
         dialog = built
         built.show()
         built.window?.let { applyNavigationAppearance(it) }
@@ -236,30 +194,22 @@ class PinItemActivity : BaseActivity() {
             return
         }
         handled = true
-        val rows = Store.array("home").objects().toMutableList()
+        val rows = Store.array("home").objects()
         val pages = Store.int("pages", 1).coerceIn(1, 20)
         val currentPage = Store.runtime.getInt("page", Store.int("defaultPage", 0)).coerceIn(0, pages - 1)
         val homeRows = Store.int("homeRows", 5).coerceIn(2, 10)
         val homeCols = Store.int("homeColumns", 4).coerceIn(2, 7)
-        val slot = findFreeHomeArea(rows, currentPage, pages, homeRows, homeCols, width, height)
-        if (slot == null) {
-            announceExternalShortcut(
-                this,
-                tr("No free space on the home screen", "На рабочем столе нет свободного места", "Дар мизи корӣ ҷойи холӣ нест")
-            )
+        if (findFreeHomeArea(rows, currentPage, pages, homeRows, homeCols, width, height) == null) {
+            announceNoSpace()
             finish()
             return
         }
         // Do not call startListening()/stopListening() here so HomeActivity keeps listening.
-        val host = AppWidgetHost(applicationContext, 174)
-        val widgetId = runCatching { host.allocateAppWidgetId() }
+        val widgetId = runCatching { widgetHost.allocateAppWidgetId() }
             .onFailure { Diagnostics.failure("PinWidget", it) }
             .getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
         if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
-            announceExternalShortcut(
-                this,
-                tr("Could not add widget", "Не удалось добавить виджет", "Илова кардани виҷет муяссар нашуд")
-            )
+            announceWidgetFailure()
             finish()
             return
         }
@@ -267,8 +217,69 @@ class PinItemActivity : BaseActivity() {
         val accepted = runCatching { request.accept(extras) }.onFailure { Diagnostics.failure("PinWidget", it) }
             .getOrDefault(false)
         if (!accepted) {
-            runCatching { host.deleteAppWidgetId(widgetId) }
+            runCatching { widgetHost.deleteAppWidgetId(widgetId) }
             finish()
+            return
+        }
+        if (needsConfiguration(info)) {
+            pendingWidget = PendingWidget(widgetId, label, width, height)
+            try {
+                widgetHost.startAppWidgetConfigureActivityForResult(this, widgetId, 0, REQUEST_CONFIGURE, null)
+                Diagnostics.event("PinWidget", "Configure", info.provider.flattenToString())
+                return
+            } catch (failure: Exception) {
+                // Some providers do not export the configuration screen. Place the widget with its defaults.
+                Diagnostics.failure("PinWidget", failure)
+                pendingWidget = null
+            }
+        }
+        placeWidget(widgetId, label, width, height)
+        finish()
+    }
+
+    private fun needsConfiguration(info: android.appwidget.AppWidgetProviderInfo): Boolean {
+        if (info.configure == null) return false
+        if (Build.VERSION.SDK_INT >= 28 &&
+            (info.widgetFeatures and android.appwidget.AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL) != 0) return false
+        return true
+    }
+
+    @Deprecated("Framework result callback")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_CONFIGURE) return
+        val pending = pendingWidget ?: run { finish(); return }
+        pendingWidget = null
+        if (resultCode == RESULT_OK) {
+            placeWidget(pending.widgetId, pending.label, pending.width, pending.height)
+        } else {
+            runCatching { widgetHost.deleteAppWidgetId(pending.widgetId) }
+            Diagnostics.event("PinWidget", "Configuration cancelled")
+        }
+        finish()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingWidget?.let {
+            outState.putInt(STATE_WIDGET_ID, it.widgetId)
+            outState.putString(STATE_WIDGET_LABEL, it.label)
+            outState.putInt(STATE_WIDGET_WIDTH, it.width)
+            outState.putInt(STATE_WIDGET_HEIGHT, it.height)
+        }
+    }
+
+    private fun placeWidget(widgetId: Int, label: String, width: Int, height: Int) {
+        val info = runCatching { AppWidgetManager.getInstance(this).getAppWidgetInfo(widgetId) }.getOrNull()
+        val rows = Store.array("home").objects()
+        val pages = Store.int("pages", 1).coerceIn(1, 20)
+        val currentPage = Store.runtime.getInt("page", Store.int("defaultPage", 0)).coerceIn(0, pages - 1)
+        val homeRows = Store.int("homeRows", 5).coerceIn(2, 10)
+        val homeCols = Store.int("homeColumns", 4).coerceIn(2, 7)
+        val slot = if (info == null) null else findFreeHomeArea(rows, currentPage, pages, homeRows, homeCols, width, height)
+        if (info == null || slot == null) {
+            runCatching { widgetHost.deleteAppWidgetId(widgetId) }
+            if (info == null) announceWidgetFailure() else announceNoSpace()
             return
         }
         if (slot.page < pages) {
@@ -291,6 +302,25 @@ class PinItemActivity : BaseActivity() {
         Store.writeLayout((rows + item).jsonArray(), null, slot.pages, defaultPage)
         Diagnostics.event("PinWidget", "Added ${width}x${height} page=${slot.page}", info.provider.flattenToString())
         announceExternalShortcut(this, widgetAddedMessage(this, label))
-        finish()
+    }
+
+    private fun announceNoSpace() = announceExternalShortcut(
+        this,
+        tr("No free space on the home screen", "На рабочем столе нет свободного места", "Дар мизи корӣ ҷойи холӣ нест")
+    )
+
+    private fun announceWidgetFailure() = announceExternalShortcut(
+        this,
+        tr("Could not add widget", "Не удалось добавить виджет", "Илова кардани виҷет муяссар нашуд")
+    )
+
+    private data class PendingWidget(val widgetId: Int, val label: String, val width: Int, val height: Int)
+
+    private companion object {
+        const val REQUEST_CONFIGURE = 41
+        const val STATE_WIDGET_ID = "pendingWidgetId"
+        const val STATE_WIDGET_LABEL = "pendingWidgetLabel"
+        const val STATE_WIDGET_WIDTH = "pendingWidgetWidth"
+        const val STATE_WIDGET_HEIGHT = "pendingWidgetHeight"
     }
 }
