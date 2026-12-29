@@ -13,6 +13,20 @@ import com.muslimtj.app.core.*
 import com.muslimtj.app.prayer_engine.Prayer
 import org.json.JSONArray
 
+internal fun shouldShowFullScreen(
+    preview: Boolean,
+    fullScreenAllowed: Boolean,
+    globalEnabled: Boolean,
+    prayerOverride: String = ""
+): Boolean {
+    if (preview || !fullScreenAllowed) return false
+    return when (prayerOverride) {
+        "on" -> true
+        "off" -> false
+        else -> globalEnabled
+    }
+}
+
 class AzanService : Service(), SensorEventListener {
     private val handler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
@@ -70,12 +84,15 @@ class AzanService : Service(), SensorEventListener {
         val preview = intent.getBooleanExtra("preview", false)
         Diagnostics.event("Azan", "Started prayer=${event.prayer} preview=$preview", event.id)
         val fullScreenAllowed = Build.VERSION.SDK_INT < 34 || getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
+        val isWake = event.id.removePrefix("snooze_").startsWith("wake")
+        val prayerOverride = if (isWake || event.prayer == null) "" else Store.text("fullScreenMode_${event.prayer}", "")
+        val showFullScreen = shouldShowFullScreen(preview, fullScreenAllowed, Store.bool("fullScreen", true), prayerOverride)
         val notification = Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_notice)
             .setContentTitle(event.label).setContentText(tr("Prayer alarm", "Оповещение о намазе", "Огоҳии намоз"))
             .setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setContentIntent(screen)
             .addAction(Notification.Action.Builder(null, tr("Stop", "Остановить", "Боздоштан"), stop).build())
             .apply { if (!preview) addAction(Notification.Action.Builder(null, tr("Snooze", "Отложить", "Мавқуф гузоштан"), later).build()) }
-            .apply { if (!preview && fullScreenAllowed && Store.bool("fullScreen", true)) setFullScreenIntent(screen, true) }
+            .apply { if (showFullScreen) setFullScreenIntent(screen, true) }
             .build()
         startForeground(PrayerAlarms.RING_ID, notification)
         handler.postDelayed(maximumRun, 7 * 60 * 1000L)
@@ -86,7 +103,6 @@ class AzanService : Service(), SensorEventListener {
                 sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
             }
         }
-        val isWake = event.id.removePrefix("snooze_").startsWith("wake")
         val sample = intent.getIntExtra("sample", 0)
         if (preview && sample != 0) {
             if (!media(PrayerSounds.uri(this, sample), .7f) { advance() }) advance()

@@ -1,4 +1,9 @@
 {
+  "1.0.1": {
+    "en": "Added a clear full-screen display toggle during Azan (global and per prayer, allowing notification-only mode in the notification shade). Replaced the in-app updater with the full SmartVoice TJ implementation without notifications: automatic minute polling when enabled, check/update/progress pop-up dialogs, speed and ETA readout, resumable HTTPS downloads with retries, saving verified APKs to Download/Muslim TJ, install-saved and open-folder actions.",
+    "ru": "Добавлен понятный выбор полноэкранного окна во время азана (общий и отдельно для каждого намаза — можно оставить только уведомление в панели уведомлений). Система обновлений полностью перенесена из SmartVoice TJ без каких-либо уведомлений: автопроверка при входе и раз в минуту, всплывающие окна проверки, новой версии и прогресса скачивания со скоростью и оставшимся временем, докачка с повторами по HTTPS, сохранение APK в Download/Muslim TJ, кнопки повторной установки и открытия папки.",
+    "tg": "Интихоби равшани экрани пурра ҳангоми азон илова шуд (умумӣ ва барои ҳар як намоз алоҳида — метавонед танҳо огоҳиро дар панели огоҳиҳо гузоред). Низоми навсозӣ пурра аз SmartVoice TJ бе ягон огоҳӣ кӯчонида шуд: санҷиши худкор ҳангоми воридшавӣ ва ҳар дақиқа, равзанаҳои санҷиш, версияи нав ва раванди зеркашӣ бо суръат ва вақти боқимонда, идомаи зеркашӣ бо кӯшишҳои такрорӣ тавассути HTTPS, захираи APK дар Download/Muslim TJ, тугмаҳои насби дубора ва кушодани ҷузвдон."
+  },
   "1.0.0": {
     "en": "First release of Muslim TJ as a separate app with all prayer, azan, Qibla, Hijri calendar, dhikr and widget features. Added in-app updates.",
     "ru": "Первый выпуск Muslim TJ как отдельного приложения со всеми функциями намаза, азана, киблы, календаря хиджры, зикров и виджетов. Добавлено обновление прямо из приложения.",

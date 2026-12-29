@@ -95,7 +95,6 @@ class IslamicActivity : BaseActivity(), SensorEventListener {
         dhikrPrayer = Store.readEnum(state?.getString("dhikrPrayer").orEmpty(), Prayer.DHUHR)
         render()
         if (state == null && section.isEmpty()) com.muslimtj.app.settings_backup.OnboardingActivity.begin(this)
-        if (state == null) com.muslimtj.app.updates.UpdateManager.checkQuietly(this)
     }
 
     override fun onNewIntent(intent: Intent) {

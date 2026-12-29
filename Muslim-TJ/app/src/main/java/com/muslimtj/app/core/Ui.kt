@@ -60,7 +60,14 @@ open class BaseActivity : FragmentActivity() {
         if (activeLanguage != language().language || activeTheme != Store.text("theme", "system") || activeDark != dark) {
             Diagnostics.event("Theme", "configuration changed")
             recreate()
+            return
         }
+        com.muslimtj.app.updates.UpdateManager.resumed(this)
+    }
+
+    override fun onDestroy() {
+        com.muslimtj.app.updates.UpdateManager.detach(this)
+        super.onDestroy()
     }
 
     fun dp(n: Int): Int = (n * resources.displayMetrics.density + 0.5f).toInt()
@@ -306,6 +313,10 @@ open class BaseActivity : FragmentActivity() {
     @Deprecated("Runtime permission callback")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == com.muslimtj.app.updates.UpdateManager.STORAGE_PERMISSION) {
+            com.muslimtj.app.updates.UpdateManager.storagePermissionResult(this)
+            return
+        }
         if (requestCode != EXPORT_STORAGE_REQUEST) return
         val copy = pendingDownload
         pendingDownload = null

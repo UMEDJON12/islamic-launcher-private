@@ -552,7 +552,12 @@ class SettingsActivity : BaseActivity() {
             }
         }
         setting(tr("Persistent prayer notification", "Постоянное уведомление о намазах", "Огоҳии доимии намозҳо"), "status", false, true)
-        setting(tr("Full-screen alarm on lock screen", "Полноэкранное оповещение на экране блокировки", "Огоҳии пурра дар экрани қулф"), "fullScreen", true)
+        setting(tr("Full-screen display during Azan", "Полноэкранный экран во время азана", "Экрани пурра ҳангоми азон"), "fullScreen", true)
+        note(tr(
+            "When turned off, only a notification appears in the notification shade during Azan (no full-screen window). You can also set this separately for each prayer.",
+            "Если выключено, во время азана приходит только уведомление в панели уведомлений (без полноэкранного окна). Режим также можно задать отдельно для каждого намаза.",
+            "Агар хомӯш бошад, ҳангоми азон танҳо огоҳӣ дар панели огоҳиҳо мебарояд (бе экрани пурра). Ин ҳолатро барои ҳар як намоз алоҳида низ интихоб кардан мумкин аст."
+        ))
         setting(tr("Gradually increase volume", "Плавно увеличивать громкость", "Оҳиста баланд кардани садо"), "fade")
         setting(tr("Play in silent mode", "Воспроизводить в беззвучном режиме", "Садо дар ҳолати хомӯшӣ"), "allowSilent")
         setting(tr("Stop when turned face down", "Остановить переворотом экраном вниз", "Боздоштан бо чаппа кардани телефон"), "flipStop")
@@ -592,6 +597,11 @@ class SettingsActivity : BaseActivity() {
 
     private fun prayerDetails(body: LinearLayout, prayer: Prayer) = with(body) {
         choice(tr("Alert mode", "Режим оповещения", "Ҳолати огоҳӣ"), "azan_$prayer", alertModes(), "none") { queueRefresh() }
+        choice(tr("Screen during Azan", "Экран во время азана", "Экран ҳангоми азон"), "fullScreenMode_$prayer", listOf(
+            "" to tr("Same as general setting", "Как в общих настройках", "Мисли танзимоти умумӣ"),
+            "on" to tr("Open full screen", "Открывать полный экран", "Кушодани экрани пурра"),
+            "off" to tr("Notification only", "Только уведомление", "Танҳо огоҳӣ")
+        ), "")
         soundChoice(this, tr("Azan recording", "Запись азана", "Сабти азон"), "mainSound_$prayer", if (prayer == Prayer.FAJR) "fajr" else "azan", false)
         audioFiles(this, "files_$prayer")
         scale(tr("Prior notification, minutes (0 = off)", "За сколько минут уведомить (0 = выкл.)", "Огоҳӣ чанд дақиқа пеш (0 = хомӯш)"),

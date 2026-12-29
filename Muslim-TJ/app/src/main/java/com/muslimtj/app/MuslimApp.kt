@@ -10,6 +10,5 @@ class MuslimApp : Application() {
         Diagnostics.install(this)
         Store.initialize(this)
         Diagnostics.configure()
-        com.muslimtj.app.updates.UpdateManager.schedule(this)
     }
 }

@@ -1,6 +1,7 @@
 package com.muslimtj.app
 
 import com.muslimtj.app.alarm_audio.PrayerRules
+import com.muslimtj.app.alarm_audio.shouldShowFullScreen
 import com.muslimtj.app.core.*
 import com.muslimtj.app.prayer_engine.*
 import java.time.*
@@ -67,6 +68,15 @@ class ReliabilityTest {
         val parts = splitSection(Section("layoutProfiles", text))
         assertTrue(parts.all { it.json.length <= 200000 })
         assertEquals(text, joinSections(parts.reversed()).getValue("layoutProfiles"))
+    }
+
+    @Test fun fullScreenRespectsGlobalAndPerPrayerOverride() {
+        assertTrue(shouldShowFullScreen(preview = false, fullScreenAllowed = true, globalEnabled = true, prayerOverride = ""))
+        assertFalse(shouldShowFullScreen(preview = false, fullScreenAllowed = true, globalEnabled = false, prayerOverride = ""))
+        assertTrue(shouldShowFullScreen(preview = false, fullScreenAllowed = true, globalEnabled = false, prayerOverride = "on"))
+        assertFalse(shouldShowFullScreen(preview = false, fullScreenAllowed = true, globalEnabled = true, prayerOverride = "off"))
+        assertFalse(shouldShowFullScreen(preview = true, fullScreenAllowed = true, globalEnabled = true, prayerOverride = "on"))
+        assertFalse(shouldShowFullScreen(preview = false, fullScreenAllowed = false, globalEnabled = true, prayerOverride = "on"))
     }
 
     @Test fun rejectPartialOrMalformedBackup() {
