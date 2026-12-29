@@ -2014,7 +2014,7 @@ class HomeActivity : BaseActivity() {
                 }
                 grid.addCell(button, cell)
             } else if (item == null) {
-                if (lockEmpty) grid.addCell(emptyLockCell(zone, announceEmpty), cell)
+                if (lockEmpty) grid.addCell(emptyLockCell(announceEmpty), cell)
                 else if (announceEmpty) grid.addCell(emptyInfoCell(zone), cell)
             } else if (span.row == r && span.col == c) {
                 val view = when (item.optString("kind")) {
@@ -2049,7 +2049,7 @@ class HomeActivity : BaseActivity() {
         contentDescription = describe(zone, hints = false)
     }
 
-    private fun emptyLockCell(zone: DrawerDropZone, readable: Boolean): View = object : View(this@HomeActivity) {
+    private fun emptyLockCell(readable: Boolean): View = object : View(this@HomeActivity) {
         private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
             override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -2063,10 +2063,10 @@ class HomeActivity : BaseActivity() {
             if (readable) {
                 isFocusable = true
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-                contentDescription = describe(zone, hints = false) + ". " + tr(
-                    "Double-tap to turn off the screen",
-                    "Нажмите дважды, чтобы выключить экран",
-                    "Барои хомӯш кардани экран ду бор ламс кунед"
+                contentDescription = tr(
+                    "Empty. Double-tap to turn off the screen",
+                    "пусто. Нажмите дважды, чтобы выключить экран",
+                    "холӣ. Барои хомӯш кардани экран ду бор ламс кунед"
                 )
                 setOnClickListener { performLauncherAction("lock") }
             } else {
