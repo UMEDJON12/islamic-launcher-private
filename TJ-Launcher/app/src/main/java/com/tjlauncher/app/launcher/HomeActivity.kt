@@ -1053,10 +1053,37 @@ class HomeActivity : BaseActivity() {
     }
 
     private fun itemRows() = Store.array("home").objects()
+    private fun unpinRemovedShortcuts(
+        beforeHome: List<JSONObject>, beforeTabs: List<JSONObject>,
+        afterHome: List<JSONObject>, afterTabs: List<JSONObject>
+    ) {
+        val removed = findUnpinnedShortcutKeys(beforeHome, beforeTabs, afterHome, afterTabs)
+        if (removed.isEmpty() || executor.isShutdown) return
+        executor.execute {
+            if (!appsApi.hasShortcutHostPermission()) return@execute
+            removed.groupBy { it.userSerial to it.packageName }.forEach { (owner, items) ->
+                val (serial, pkg) = owner
+                val user = users.getUserForSerialNumber(serial) ?: return@forEach
+                val droppedIds = items.mapTo(hashSetOf()) { it.shortcutId }
+                runCatching {
+                    val query = LauncherApps.ShortcutQuery().setPackage(pkg)
+                        .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED)
+                    val current = appsApi.getShortcuts(query, user).orEmpty().map { it.id }
+                    val remaining = current.filterNot { it in droppedIds }
+                    if (remaining.size != current.size) {
+                        appsApi.pinShortcuts(pkg, remaining, user)
+                        Diagnostics.event("PinShortcut", "Unpinned count=${current.size - remaining.size}", pkg)
+                    }
+                }.onFailure { Diagnostics.failure("PinShortcut", it) }
+            }
+        }
+    }
+
     private fun saveItems(rows: List<JSONObject>, fillVacancies: Boolean = true,
                           groups: List<JSONObject>? = null, preservePage: Int? = null): PageChange {
+        val previousHome = layoutCache.toList()
         val previousTabs = tabs()
-        val oldIcons = collectReferencedIconFiles(layoutCache, previousTabs)
+        val oldIcons = collectReferencedIconFiles(previousHome, previousTabs)
         if (fillVacancies) {
             val before = if (preservePage == null) layoutCache else layoutCache.filterNot { location(it, preservePage, false) }
             fillVacatedCells(before, rows, homeRows(), homeColumns(), Store.bool("fillEmptyCells", true))
@@ -1069,6 +1096,7 @@ class HomeActivity : BaseActivity() {
             if (added) stored else page.coerceIn(0, count - 1), Store.bool("removeEmptyPages", true))
         val effectiveTabs = groups ?: previousTabs
         Store.writeLayout(rows.jsonArray(), groups?.jsonArray(), change.count, change.default)
+        unpinRemovedShortcuts(previousHome, previousTabs, rows, effectiveTabs)
         if (oldIcons.isNotEmpty() && !executor.isShutdown) {
             executor.execute { ShortcutIcons.deleteUnused(applicationContext, oldIcons, rows, effectiveTabs) }
         }
@@ -3357,8 +3385,9 @@ class HomeActivity : BaseActivity() {
                 val default = defaultPage()
                 pages--
                 Store.writeLayout(remaining.jsonArray(), null, pages, defaultAfterDeletion(default, page, pages))
+                val currentTabs = tabs()
+                unpinRemovedShortcuts(rows, currentTabs, remaining, currentTabs)
                 if (oldIcons.isNotEmpty() && !executor.isShutdown) {
-                    val currentTabs = tabs()
                     executor.execute { ShortcutIcons.deleteUnused(applicationContext, oldIcons, remaining, currentTabs) }
                 }
                 page = page.coerceAtMost(pages - 1)
@@ -3555,7 +3584,11 @@ class HomeActivity : BaseActivity() {
 
     private fun saveGroup(group: JSONObject, drawer: Boolean) {
         if (drawer) {
-            Store.write("tabs", tabs().map { if (it.optString("id") == group.optString("id")) group else it }.jsonArray())
+            val previousTabs = tabs()
+            val nextTabs = previousTabs.map { if (it.optString("id") == group.optString("id")) group else it }
+            Store.write("tabs", nextTabs.jsonArray())
+            val currentHome = itemRows()
+            unpinRemovedShortcuts(currentHome, previousTabs, currentHome, nextTabs)
             drawerRefresh?.invoke()
         } else saveItems(itemRows().map { if (it.optString("id") == group.optString("id")) group else it })
         if (folderId == group.optString("id") && folderDrawer == drawer) {
@@ -3813,8 +3846,9 @@ class HomeActivity : BaseActivity() {
                 val oldIcons = collectReferencedIconFiles(layoutCache, previous)
                 val nextTabs = previous.filterNot { it.optString("id") == folder.optString("id") }
                 Store.write("tabs", nextTabs.jsonArray())
+                val currentHome = itemRows()
+                unpinRemovedShortcuts(currentHome, previous, currentHome, nextTabs)
                 if (oldIcons.isNotEmpty() && !executor.isShutdown) {
-                    val currentHome = itemRows()
                     executor.execute { ShortcutIcons.deleteUnused(applicationContext, oldIcons, currentHome, nextTabs) }
                 }
                 drawerRefresh?.invoke()
@@ -3950,7 +3984,11 @@ class HomeActivity : BaseActivity() {
                 }
             }
             options += tr("Delete tab", "Удалить вкладку", "Ҳазфи варақа") to {
-                Store.write("tabs", tabs().filterNot { it.optString("id") == activeTab }.jsonArray())
+                val previousTabs = tabs()
+                val nextTabs = previousTabs.filterNot { it.optString("id") == activeTab }
+                Store.write("tabs", nextTabs.jsonArray())
+                val currentHome = itemRows()
+                unpinRemovedShortcuts(currentHome, previousTabs, currentHome, nextTabs)
                 activeTab = ""; drawerRefresh?.invoke()
             }
         }
@@ -4795,7 +4833,8 @@ class HomeActivity : BaseActivity() {
                     if (hasShortcutHost) {
                         val query = LauncherApps.ShortcutQuery().setQueryFlags(
                             LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
-                                LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST
+                                LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                                LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
                         )
                         runCatching { appsApi.getShortcuts(query, profile) }.getOrNull().orEmpty()
                             .filter { it.isEnabled && (it.`package` to it.userHandle) !in lockedApps }

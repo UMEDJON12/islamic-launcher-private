@@ -91,6 +91,28 @@ internal fun hasPinShortcut(rows: List<JSONObject>, tabs: List<JSONObject>, key:
     rows.any { it.optString("key") == key || folderContainsMember(it, key) } ||
         tabs.any { folderContainsMember(it, key) }
 
+internal fun collectPinShortcutKeys(rows: List<JSONObject>, tabs: List<JSONObject>): Set<PinShortcutKey> = buildSet {
+    fun addKey(key: String) {
+        parsePinKey(key)?.let(::add)
+    }
+    rows.forEach { item ->
+        addKey(item.optString("key"))
+        item.optJSONArray("members")?.let { members ->
+            for (i in 0 until members.length()) addKey(members.optString(i))
+        }
+    }
+    tabs.forEach { tab ->
+        tab.optJSONArray("members")?.let { members ->
+            for (i in 0 until members.length()) addKey(members.optString(i))
+        }
+    }
+}
+
+internal fun findUnpinnedShortcutKeys(
+    beforeHome: List<JSONObject>, beforeTabs: List<JSONObject>,
+    afterHome: List<JSONObject>, afterTabs: List<JSONObject>
+): Set<PinShortcutKey> = collectPinShortcutKeys(beforeHome, beforeTabs) - collectPinShortcutKeys(afterHome, afterTabs)
+
 internal fun updateExistingPinShortcut(
     rows: List<JSONObject>, tabs: List<JSONObject>, key: String, label: String, iconFile: String
 ): Boolean {

@@ -163,4 +163,25 @@ class PinnedShortcutsTest {
         assertEquals("pin_shortcut", cleaned.getJSONObject(0).getString("kind"))
         assertEquals("legacy_shortcut", cleaned.getJSONObject(1).getString("kind"))
     }
+
+    @Test fun findsOnlyPinShortcutsRemovedFromHomeAndFolders() {
+        val homeItem = pinItem("p1", 0L, "ru.sberbankmobile", "sber_pay_nfc_payment_shortcut_id")
+        val keptInFolder = JSONObject().put("id", "f1").put("kind", "folder")
+            .put("members", JSONArray().put(formatPinKey(0L, "com.idamob.tinkoff.android", "contactless_payments_pinned_shortcut")))
+        val removedFromTab = JSONObject().put("id", "t1")
+            .put("members", JSONArray().put(formatPinKey(0L, "ru.vtb24.mobilebanking.android", "vtbPayShortcutId")))
+        val beforeHome = listOf(homeItem, keptInFolder)
+        val beforeTabs = listOf(removedFromTab)
+        val afterHome = listOf(keptInFolder)
+        val afterTabs = emptyList<JSONObject>()
+
+        val removed = findUnpinnedShortcutKeys(beforeHome, beforeTabs, afterHome, afterTabs)
+        assertEquals(
+            setOf(
+                PinShortcutKey(0L, "ru.sberbankmobile", "sber_pay_nfc_payment_shortcut_id"),
+                PinShortcutKey(0L, "ru.vtb24.mobilebanking.android", "vtbPayShortcutId")
+            ),
+            removed
+        )
+    }
 }
