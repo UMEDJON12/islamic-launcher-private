@@ -104,7 +104,7 @@ internal fun opticalFit(alpha: IntArray, side: Int): IconFit? {
 }
 
 internal val structuralSettings = setOf(
-    "pages","homeColumns","homeRows","margin","homeLocked","doubleTapEmptyLock","effect",
+    "pages","homeColumns","homeRows","margin","homeLocked","doubleTapEmptyLock","announceEmptyCells","effect",
     "wallpaper","wallpaperShade","homeSearch","screenSearchBar","clockScale","widgetActionsButton",
     "fullWidgets","iconSize","dynamicIcons"
 )

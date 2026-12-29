@@ -56,6 +56,6 @@ class LauncherModelsTest {
     @Test fun cosmeticSettingsDoNotReplaceTheHomeGrid() {
         assertTrue(listOf("labelSize","labelColor","label_x","iconBack","iconShape","badgeSize","badgeColor",
             "badgeNumber","badges","dockColor","folderTitles","folderCorner").none { it in structuralSettings })
-        assertTrue(listOf("homeRows","homeColumns","pages","margin").all { it in structuralSettings })
+        assertTrue(listOf("homeRows","homeColumns","pages","margin","doubleTapEmptyLock","announceEmptyCells").all { it in structuralSettings })
     }
 }

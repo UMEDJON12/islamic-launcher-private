@@ -2053,23 +2053,27 @@ class HomeActivity : BaseActivity() {
         private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                performClick()
+                performLauncherAction("lock")
                 return true
             }
             override fun onLongPress(e: MotionEvent) = homeMenu()
         })
         init {
-            isFocusable = readable
-            importantForAccessibility = if (readable) IMPORTANT_FOR_ACCESSIBILITY_YES else IMPORTANT_FOR_ACCESSIBILITY_NO
             lockCells[this] = true
             if (readable) {
+                isFocusable = true
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
                 contentDescription = describe(zone, hints = false) + ". " + tr(
                     "Double-tap to turn off the screen",
                     "Нажмите дважды, чтобы выключить экран",
                     "Барои хомӯш кардани экран ду бор ламс кунед"
                 )
+                setOnClickListener { performLauncherAction("lock") }
+            } else {
+                isFocusable = false
+                isClickable = false
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            setOnClickListener { performLauncherAction("lock") }
         }
         override fun onTouchEvent(event: MotionEvent) =
             if (a11y.isTouchExplorationEnabled) super.onTouchEvent(event) else taps.onTouchEvent(event)
