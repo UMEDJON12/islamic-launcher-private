@@ -1989,6 +1989,7 @@ class HomeActivity : BaseActivity() {
         }
         val selection = choosing
         val lockEmpty = Store.bool("doubleTapEmptyLock")
+        val announceEmpty = Store.bool("announceEmptyCells", false)
         for (r in 0 until positions.rows) for (c in 0 until columns) {
             val cell = PocoLayout.Cell(r,c)
             val item = positions.at(cell)
@@ -2013,7 +2014,8 @@ class HomeActivity : BaseActivity() {
                 }
                 grid.addCell(button, cell)
             } else if (item == null) {
-                if (lockEmpty) grid.addCell(emptyLockCell(), cell)
+                if (lockEmpty) grid.addCell(emptyLockCell(zone, announceEmpty), cell)
+                else if (announceEmpty) grid.addCell(emptyInfoCell(zone), cell)
             } else if (span.row == r && span.col == c) {
                 val view = when (item.optString("kind")) {
                     "widget" -> hosted(item)
@@ -2041,7 +2043,13 @@ class HomeActivity : BaseActivity() {
         it.isShown && onScreen(it)?.contains(x.toInt(), y.toInt()) == true
     }
 
-    private fun emptyLockCell(): View = object : View(this@HomeActivity) {
+    private fun emptyInfoCell(zone: DrawerDropZone): View = View(this@HomeActivity).apply {
+        isFocusable = true
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        contentDescription = describe(zone, hints = false)
+    }
+
+    private fun emptyLockCell(zone: DrawerDropZone, readable: Boolean): View = object : View(this@HomeActivity) {
         private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
             override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -2051,12 +2059,16 @@ class HomeActivity : BaseActivity() {
             override fun onLongPress(e: MotionEvent) = homeMenu()
         })
         init {
-            isFocusable = true
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            isFocusable = readable
+            importantForAccessibility = if (readable) IMPORTANT_FOR_ACCESSIBILITY_YES else IMPORTANT_FOR_ACCESSIBILITY_NO
             lockCells[this] = true
-            contentDescription = tr("Empty space. Double-tap to turn off the screen",
-                "Пустое место. Нажмите дважды, чтобы выключить экран",
-                "Ҷойи холӣ. Барои хомӯш кардани экран ду бор ламс кунед")
+            if (readable) {
+                contentDescription = describe(zone, hints = false) + ". " + tr(
+                    "Double-tap to turn off the screen",
+                    "Нажмите дважды, чтобы выключить экран",
+                    "Барои хомӯш кардани экран ду бор ламс кунед"
+                )
+            }
             setOnClickListener { performLauncherAction("lock") }
         }
         override fun onTouchEvent(event: MotionEvent) =
@@ -2086,8 +2098,14 @@ class HomeActivity : BaseActivity() {
         val maxDockHeight = (resources.displayMetrics.heightPixels * 0.48f).toInt().coerceAtLeast(dp(120))
         val gridHeight = (rowHeight * positions.rows).coerceAtMost(maxDockHeight)
         val dockGrid = PositionedHomeGrid(columns, positions.rows) { gridHeight }
+        val announceEmpty = Store.bool("announceEmptyCells", false)
         for (r in 0 until positions.rows) for (c in 0 until columns) {
-            val item = positions.at(PocoLayout.Cell(r, c)) ?: continue
+            val cell = PocoLayout.Cell(r, c)
+            val item = positions.at(cell)
+            if (item == null) {
+                if (announceEmpty) dockGrid.addCell(emptyInfoCell(DrawerDropZone(dockPage, true, null, cell)), cell)
+                continue
+            }
             val span = positions.cell(item) ?: continue
             if (span.row != r || span.col != c) continue
             val cellView = when (item.optString("kind")) {

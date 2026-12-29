@@ -138,7 +138,7 @@ object Store {
     private val profiles = setOf("home", "tabs", "layoutProfiles")
     private val layoutKeys = MenuKind.entries.map { it.preference }.toSet() + setOf(
         "pages","defaultPage","homeColumns","homeRows","margin","homeLocked","fillEmptyCells","removeEmptyPages","keepPage","rotate","wallpaper","wallpaperScroll","wallpaperShade",
-        "darkBars","immersion","effect","animation","pageSpeed","launchAnimation","fullWidgets","clockScale","readerPlacement","doubleTapEmptyLock","folderTitles","folderCorner",
+        "darkBars","immersion","effect","animation","pageSpeed","launchAnimation","fullWidgets","clockScale","readerPlacement","doubleTapEmptyLock","announceEmptyCells","folderTitles","folderCorner",
         "homeSearch","screenSearchBar",
         "widgetActionsButton","widgetResizeMode","dockColumns","dock","dockLabels","dockRows","dockPages","dockHeight","dockCorner","dockOpacity","dockColor","dockShadow","dockIndicator","dockSearch","dockDrawer",
         "drawerColumns","drawerOpacity","drawerColor","drawerRemember","drawerClose","hideTabbed","frequent","frequentDivider","searchHidden","hideIconPacks",

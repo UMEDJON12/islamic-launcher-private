@@ -350,6 +350,8 @@ class SettingsActivity : BaseActivity() {
     private fun accessibility(body: LinearLayout) = with(body) {
         setting(tr("Announce app drawer and home screen pages", "Озвучивать меню приложений и страницы главного экрана",
             "Эълони менюи барномаҳо ва саҳифаҳои экрани асосӣ"), "announceNavigation", true)
+        setting(tr("Announce empty cells", "Озвучивать пустые ячейки",
+            "Хондани хонаҳои холӣ"), "announceEmptyCells", false)
         notificationAccess(this)
     }
 

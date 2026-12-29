@@ -78,5 +78,10 @@
     "ru": "При удалении закреплённого ярлыка с рабочего стола, страницы или из папки лаунчер теперь открепляет его и в системе Android, чтобы банковские приложения (СберPay, T-Pay, ВТБ Pay, Alfa Pay, Яндекс Пэй) снова показывали кнопку добавления ярлыка. В каталоге «Добавить виджет» также добавлен показ уже закреплённых системных ярлыков.",
     "en": "Removing a pinned shortcut from the home screen, a page or a folder now also unpins it in Android so banking apps (SberPay, T-Pay, VTB Pay, Alfa Pay, Yandex Pay) show the add-shortcut button again. The “Add widget” picker now also includes already pinned system shortcuts.",
     "tg": "Ҳангоми ҳазфи миёнабури собитшуда аз мизи корӣ, саҳифа ё ҷузвдон лаунчер онро дар системаи Android низ аз собитшавӣ мебарорад, то барномаҳои бонкӣ (SberPay, T-Pay, ВТБ Pay, Alfa Pay, Яндекс Пэй) тугмаи иловаи миёнабурро дубора нишон диҳанд. Ба феҳристи «Иловаи виҷет» миёнабурҳои системавии аллакай собитшуда низ илова шуданд."
+  },
+  "1.0.16": {
+    "ru": "В разделе «Доступность» добавлен переключатель «Озвучивать пустые ячейки» (по умолчанию выключен): можно выбрать, должен ли скринридер пропускать или читать пустые места на рабочем столе и в док-баре. При включении озвучиваются и пустые ячейки док-бара с их позицией.",
+    "en": "Added an “Announce empty cells” toggle in Accessibility (off by default) to choose whether screen readers skip or read empty spots on the home screen and dock. When enabled, empty dock cells are also announced with their position.",
+    "tg": "Дар бахши «Дастрасӣ» тугмаи «Хондани хонаҳои холӣ» илова шуд (пешфарз хомӯш): метавонед интихоб кунед, ки экранхон ҷойҳои холиро дар мизи корӣ ва лавҳаи поён гузаронад ё хонад. Ҳангоми фаъол будан хонаҳои холии лавҳаи поён низ бо ҷояшон хонда мешаванд."
   }
 }

@@ -85,6 +85,9 @@ internal fun Context.explanation(key: String): String = when (key) {
     "announceNavigation" -> tr("The screen reader announces when the drawer opens or the page changes.",
         "Скринридер сообщает об открытии меню и смене страницы рабочего стола.",
         "Экранхон кушодани меню ва иваз шудани саҳифаи мизи кориро эълон мекунад.")
+    "announceEmptyCells" -> tr("When off, screen readers skip empty cells on the home screen and dock. Turn on to read empty spots.",
+        "Когда выключено, скринридер пропускает пустые ячейки на рабочем столе и в док-баре. Включите, чтобы озвучивать пустые места.",
+        "Ҳангоми хомӯш будан экранхон хонаҳои холиро дар мизи корӣ ва лавҳаи поён мегузаронад. Барои хондани ҷойҳои холӣ фаъол кунед.")
     "widgetActionsButton" -> tr("Adds a button for moving, resizing or removing a widget.",
         "Добавляет кнопку для перемещения, изменения размера и удаления виджета.",
         "Барои кӯчондан, тағйири андоза ва ҳазфи виҷет тугма меафзояд.")
@@ -106,9 +109,9 @@ internal fun Context.explanation(key: String): String = when (key) {
     "readerPlacement" -> tr("Drag while listening to positions or move focus to a cell and confirm.",
         "Перетаскивайте значок с подсказками или выберите ячейку фокусом и подтвердите.",
         "Нишонаро бо роҳнамоии овозӣ кашед ё бо фокус хонаеро интихоб ва тасдиқ кунед.")
-    "doubleTapEmptyLock" -> tr("Double-tap an empty cell to lock the phone. Screen readers can focus these cells.",
-        "Двойное нажатие на свободную ячейку блокирует телефон. Скринридер сможет выбирать пустые ячейки.",
-        "Ду ламс ба хонаи холӣ телефонро қулф мекунад. Экранхон метавонад хонаҳои холиро интихоб кунад.")
+    "doubleTapEmptyLock" -> tr("Double-tap an empty cell to lock the phone. Empty cell reading is configured in Accessibility.",
+        "Двойное нажатие на свободную ячейку блокирует телефон. Озвучивание пустых ячеек настраивается в разделе «Доступность».",
+        "Ду ламс ба хонаи холӣ телефонро қулф мекунад. Хондани хонаҳои холӣ дар бахши «Дастрасӣ» танзим мешавад.")
     "removeEmptyPages" -> tr("Moving or removing the last item deletes the empty page. The only remaining page is always kept.",
         "После переноса или удаления последнего элемента пустая страница удаляется. Единственная страница всегда сохраняется.",
         "Пас аз кӯчондан ё нест кардани унсури охирин саҳифаи холӣ нест мешавад. Саҳифаи ягона ҳамеша нигоҳ дошта мешавад.")
