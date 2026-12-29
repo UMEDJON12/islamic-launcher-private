@@ -3,6 +3,8 @@ package com.tjlauncher.app.launcher
 import android.app.AlertDialog
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
+import android.content.Intent
 import android.content.pm.LauncherApps
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -11,8 +13,10 @@ import android.os.Bundle
 import android.os.UserManager
 import android.view.Gravity
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RemoteViews
 import com.tjlauncher.app.R
 import com.tjlauncher.app.core.BaseActivity
 import com.tjlauncher.app.core.Store
@@ -28,6 +32,7 @@ class PinItemActivity : BaseActivity() {
     private var dialog: AlertDialog? = null
     private var handled = false
     private var pendingWidget: PendingWidget? = null
+    private var pendingBind: PendingBind? = null
     private val widgetHost by lazy { AppWidgetHost(applicationContext, 174) }
 
     override val darkThemeRes: Int get() = R.style.DarkPinDialogTheme
@@ -123,7 +128,7 @@ class PinItemActivity : BaseActivity() {
             .setPositiveButton(title) { _, _ -> acceptShortcut(request, info, label, icon) }
             .setOnCancelListener { finish() }
             .create()
-        built.setOnDismissListener { if (!isFinishing && pendingWidget == null) finish() }
+        built.setOnDismissListener { if (!isFinishing && pendingWidget == null && pendingBind == null) finish() }
         dialog = built
         built.show()
         built.window?.let { applyNavigationAppearance(it) }
@@ -168,7 +173,41 @@ class PinItemActivity : BaseActivity() {
         )
         val secondary = if (appLabel.equals(widgetLabel, ignoreCase = true)) "$w × $h" else "$appLabel · $w × $h"
         val title = tr("Add widget", "Добавить виджет", "Иловаи виҷет")
-        val content = buildPreviewContent(icon, widgetLabel, secondary)
+        val remotePreview = runCatching {
+            val extras = request.extras ?: return@runCatching null
+            if (Build.VERSION.SDK_INT >= 33) {
+                extras.getParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, RemoteViews::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                extras.getParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW)
+            }
+        }.getOrNull()
+        val previewView = remotePreview?.let { rv ->
+            val container = FrameLayout(this)
+            runCatching {
+                val applied = rv.apply(this, container)
+                container.addView(applied, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+                container
+            }.getOrNull()
+        }
+        val content = if (previewView != null) {
+            column().apply {
+                setPadding(dp(22), dp(14), dp(22), dp(8))
+                gravity = Gravity.CENTER_HORIZONTAL
+                addView(previewView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+                addView(text(widgetLabel, 18f).apply {
+                    gravity = Gravity.CENTER
+                    setTextColor(palette.title)
+                    setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                })
+                addView(text(secondary, 14f).apply {
+                    gravity = Gravity.CENTER
+                    setTextColor(palette.secondary)
+                })
+            }
+        } else {
+            buildPreviewContent(icon, widgetLabel, secondary)
+        }
         val built = AlertDialog.Builder(this)
             .setTitle(title)
             .setView(content)
@@ -176,7 +215,7 @@ class PinItemActivity : BaseActivity() {
             .setPositiveButton(tr("Add", "Добавить", "Илова")) { _, _ -> acceptWidget(request, info, widgetLabel, w, h) }
             .setOnCancelListener { finish() }
             .create()
-        built.setOnDismissListener { if (!isFinishing && pendingWidget == null) finish() }
+        built.setOnDismissListener { if (!isFinishing && pendingWidget == null && pendingBind == null) finish() }
         dialog = built
         built.show()
         built.window?.let { applyNavigationAppearance(it) }
@@ -184,7 +223,7 @@ class PinItemActivity : BaseActivity() {
 
     private fun acceptWidget(
         request: LauncherApps.PinItemRequest,
-        info: android.appwidget.AppWidgetProviderInfo,
+        info: AppWidgetProviderInfo,
         label: String,
         width: Int,
         height: Int
@@ -213,6 +252,41 @@ class PinItemActivity : BaseActivity() {
             finish()
             return
         }
+        val bound = runCatching {
+            AppWidgetManager.getInstance(this).bindAppWidgetIdIfAllowed(widgetId, info.profile, info.provider, null)
+        }.getOrDefault(false)
+        if (!bound) {
+            val bindIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.profile)
+            pendingBind = PendingBind(request, info, widgetId, label, width, height)
+            @Suppress("DEPRECATION")
+            val started = runCatching { startActivityForResult(bindIntent, REQUEST_BIND) }
+                .onFailure { Diagnostics.failure("PinWidget", it) }
+                .isSuccess
+            if (started) {
+                Diagnostics.event("PinWidget", "RequestBind", info.provider.flattenToString())
+                return
+            }
+            pendingBind = null
+        }
+        finalizeAcceptedWidget(request, info, widgetId, label, width, height)
+    }
+
+    private fun finalizeAcceptedWidget(
+        request: LauncherApps.PinItemRequest,
+        info: AppWidgetProviderInfo,
+        widgetId: Int,
+        label: String,
+        width: Int,
+        height: Int
+    ) {
+        if (!request.isValid) {
+            runCatching { widgetHost.deleteAppWidgetId(widgetId) }
+            finish()
+            return
+        }
         val extras = Bundle().apply { putInt(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId) }
         val accepted = runCatching { request.accept(extras) }.onFailure { Diagnostics.failure("PinWidget", it) }
             .getOrDefault(false)
@@ -237,26 +311,42 @@ class PinItemActivity : BaseActivity() {
         finish()
     }
 
-    private fun needsConfiguration(info: android.appwidget.AppWidgetProviderInfo): Boolean {
+    private fun needsConfiguration(info: AppWidgetProviderInfo): Boolean {
         if (info.configure == null) return false
         if (Build.VERSION.SDK_INT >= 28 &&
-            (info.widgetFeatures and android.appwidget.AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL) != 0) return false
+            (info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL) != 0) return false
         return true
     }
 
     @Deprecated("Framework result callback")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_CONFIGURE) return
-        val pending = pendingWidget ?: run { finish(); return }
-        pendingWidget = null
-        if (resultCode == RESULT_OK) {
-            placeWidget(pending.widgetId, pending.label, pending.width, pending.height)
-        } else {
-            runCatching { widgetHost.deleteAppWidgetId(pending.widgetId) }
-            Diagnostics.event("PinWidget", "Configuration cancelled")
+        when (requestCode) {
+            REQUEST_BIND -> {
+                val bind = pendingBind ?: run { finish(); return }
+                pendingBind = null
+                val widgetId = data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, bind.widgetId) ?: bind.widgetId
+                if (resultCode == RESULT_OK) {
+                    finalizeAcceptedWidget(bind.request, bind.info, widgetId, bind.label, bind.width, bind.height)
+                } else {
+                    runCatching { widgetHost.deleteAppWidgetId(widgetId) }
+                    Diagnostics.event("PinWidget", "Bind cancelled")
+                    finish()
+                }
+            }
+            REQUEST_CONFIGURE -> {
+                val pending = pendingWidget ?: run { finish(); return }
+                pendingWidget = null
+                val widgetId = data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pending.widgetId) ?: pending.widgetId
+                if (resultCode == RESULT_OK) {
+                    placeWidget(widgetId, pending.label, pending.width, pending.height)
+                } else {
+                    runCatching { widgetHost.deleteAppWidgetId(widgetId) }
+                    Diagnostics.event("PinWidget", "Configuration cancelled")
+                }
+                finish()
+            }
         }
-        finish()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -315,9 +405,18 @@ class PinItemActivity : BaseActivity() {
     )
 
     private data class PendingWidget(val widgetId: Int, val label: String, val width: Int, val height: Int)
+    private data class PendingBind(
+        val request: LauncherApps.PinItemRequest,
+        val info: AppWidgetProviderInfo,
+        val widgetId: Int,
+        val label: String,
+        val width: Int,
+        val height: Int
+    )
 
     private companion object {
         const val REQUEST_CONFIGURE = 41
+        const val REQUEST_BIND = 42
         const val STATE_WIDGET_ID = "pendingWidgetId"
         const val STATE_WIDGET_LABEL = "pendingWidgetLabel"
         const val STATE_WIDGET_WIDTH = "pendingWidgetWidth"

@@ -4758,27 +4758,80 @@ class HomeActivity : BaseActivity() {
             "Часы и дата" -> "com.android.deskclock"
             else -> ""
         }
+        val includeShortcuts = item == null && !forceDock
+        val lockedApps = if (includeShortcuts) {
+            apps.filter { Store.bool("lock_${it.key}") }.map { it.info.applicationInfo.packageName to it.info.user }.toSet()
+        } else emptySet()
         executor.execute {
-            val entries = users.userProfiles.flatMap { profile ->
-                runCatching { widgetManager.getInstalledProvidersForProfile(profile) }.getOrDefault(emptyList())
-            }.map { info ->
-                val pkg = info.provider.packageName
-                val app = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg,0)).toString() }
-                    .getOrDefault(pkg)
-                val label = runCatching { info.loadLabel(packageManager) }.getOrNull()?.takeIf(String::isNotBlank) ?: app
-                WidgetCatalogue.Entry(info,app,label,widgetSize(info))
-            }.sortedWith(compareBy({ it.info.provider.packageName != requested }, { it.app }, { it.label }))
-            val previous = entries.firstOrNull { it.info.provider.flattenToString() == item?.optString("provider") }
+            fun resolveAppLabel(pkg: String, profile: UserHandle): String =
+                runCatching {
+                    appsApi.getApplicationInfo(pkg, 0, profile)?.let { packageManager.getApplicationLabel(it).toString() }
+                }.getOrNull()?.takeIf(String::isNotBlank)
+                    ?: runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }
+                        .getOrDefault(pkg)
+
+            val entries = mutableListOf<WidgetCatalogue.Entry>()
+            val seenConfigs = mutableSetOf<Pair<UserHandle, String>>()
+            val seenShortcuts = mutableSetOf<Triple<UserHandle, String, String>>()
+            val hasShortcutHost = includeShortcuts && appsApi.hasShortcutHostPermission()
+
+            for (profile in users.userProfiles) {
+                runCatching { widgetManager.getInstalledProvidersForProfile(profile) }.getOrDefault(emptyList()).forEach { info ->
+                    val pkg = info.provider.packageName
+                    val app = resolveAppLabel(pkg, info.profile)
+                    val label = runCatching { info.loadLabel(packageManager) }.getOrNull()?.takeIf(String::isNotBlank) ?: app
+                    entries += WidgetCatalogue.Entry(WidgetCatalogue.Item.Widget(info, widgetSize(info)), pkg, info.profile, app, label)
+                }
+                if (includeShortcuts) {
+                    runCatching { appsApi.getShortcutConfigActivityList(null, profile) }.getOrDefault(emptyList()).forEach { info ->
+                        val pkg = info.componentName.packageName
+                        if (seenConfigs.add(info.user to info.componentName.flattenToString())) {
+                            val app = resolveAppLabel(pkg, info.user)
+                            val label = runCatching { info.label?.toString()?.trim() }
+                                .getOrNull()?.takeIf(String::isNotBlank) ?: app
+                            entries += WidgetCatalogue.Entry(WidgetCatalogue.Item.ShortcutConfig(info), pkg, info.user, app, label)
+                        }
+                    }
+                    if (hasShortcutHost) {
+                        val query = LauncherApps.ShortcutQuery().setQueryFlags(
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                                LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST
+                        )
+                        runCatching { appsApi.getShortcuts(query, profile) }.getOrNull().orEmpty()
+                            .filter { it.isEnabled && (it.`package` to it.userHandle) !in lockedApps }
+                            .forEach { info ->
+                                val pkg = info.`package`
+                                if (seenShortcuts.add(Triple(info.userHandle, pkg, info.id))) {
+                                    val app = resolveAppLabel(pkg, info.userHandle)
+                                    val label = shortcutDisplayLabel(info)
+                                    entries += WidgetCatalogue.Entry(WidgetCatalogue.Item.SystemShortcut(info), pkg, info.userHandle, app, label)
+                                }
+                            }
+                    }
+                }
+            }
+            val sorted = entries.sortedWith(
+                compareBy({ it.packageName != requested }, { it.app.lowercase() }, { it.sortOrder }, { it.label.lowercase() })
+            )
+            val previous = if (item != null) {
+                val target = item.optString("provider")
+                sorted.firstOrNull { (it.item as? WidgetCatalogue.Item.Widget)?.info?.provider?.flattenToString() == target }
+                    ?.item as? WidgetCatalogue.Item.Widget
+            } else null
             runOnUiThread {
                 if (!dialog.isShowing || isDestroyed) return@runOnUiThread
                 body.removeView(loading)
                 if (previous != null) {
                     dialog.dismiss()
                     bind(previous.info, isDockItem(item!!))
-                } else WidgetCatalogue(this, iconLoads) { info ->
+                } else WidgetCatalogue(this, iconLoads, appsApi) { chosen ->
                     dialog.dismiss()
-                    chooseDestination(info)
-                }.install(body,entries)
+                    when (chosen) {
+                        is WidgetCatalogue.Item.Widget -> chooseDestination(chosen.info)
+                        is WidgetCatalogue.Item.ShortcutConfig -> startShortcutConfig(chosen.info)
+                        is WidgetCatalogue.Item.SystemShortcut -> pinSystemShortcut(chosen.info)
+                    }
+                }.install(body, sorted)
             }
         }
     }
