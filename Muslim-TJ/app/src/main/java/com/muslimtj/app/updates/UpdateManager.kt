@@ -350,20 +350,22 @@ object UpdateManager {
             spec.sha256.equals(p.getString("updates_pending_hash", ""), ignoreCase = true)
     }
 
-    private fun offerCached(activity: Activity, manual: Boolean): Boolean = try {
-        val p = prefs(activity)
-        val age = System.currentTimeMillis() - p.getLong("updates_cached_at", 0L)
-        if (age < 0L || age > CACHE_MS) return false
-        val json = p.getString("updates_cached_json", "").orEmpty()
-        if (json.isEmpty()) return false
-        val lang = activity.resources.configuration.locales[0].language
-        val spec = UpdateSpec.parse(json, activity.packageName, UpdateSpec.REPO, lang, UpdateSpec.CERT)
-            ?: return false
-        if (spec.code <= installedCode(activity) || !spec.applicable(Build.VERSION.SDK_INT)) return false
-        offer(activity, spec, manual)
-        true
-    } catch (_: Exception) {
-        false
+    private fun offerCached(activity: Activity, manual: Boolean): Boolean {
+        return try {
+            val p = prefs(activity)
+            val age = System.currentTimeMillis() - p.getLong("updates_cached_at", 0L)
+            if (age < 0L || age > CACHE_MS) return false
+            val json = p.getString("updates_cached_json", "").orEmpty()
+            if (json.isEmpty()) return false
+            val lang = activity.resources.configuration.locales[0].language
+            val spec = UpdateSpec.parse(json, activity.packageName, UpdateSpec.REPO, lang, UpdateSpec.CERT)
+                ?: return false
+            if (spec.code <= installedCode(activity) || !spec.applicable(Build.VERSION.SDK_INT)) return false
+            offer(activity, spec, manual)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun offer(current: Activity, spec: UpdateSpec, manual: Boolean) {
