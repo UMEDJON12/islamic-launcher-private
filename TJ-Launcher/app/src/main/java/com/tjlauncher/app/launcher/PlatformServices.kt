@@ -170,7 +170,6 @@ class LauncherNotifications : NotificationListenerService() {
             hasMediaSession = extras.getParcelable<android.os.Parcelable>(Notification.EXTRA_MEDIA_SESSION) != null,
             hasProgress = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0) != 0 ||
                 extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE),
-            badgeIconNone = n.badgeIconType == Notification.BADGE_ICON_NONE,
             hasVisibleContent = hasVisibleContent,
             canShowBadge = canShowBadge,
             importance = importance,

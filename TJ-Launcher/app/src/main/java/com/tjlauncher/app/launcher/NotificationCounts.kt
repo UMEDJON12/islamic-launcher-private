@@ -36,7 +36,6 @@ internal fun isBadgeNotificationEligible(
     category: String?,
     hasMediaSession: Boolean,
     hasProgress: Boolean,
-    badgeIconNone: Boolean,
     hasVisibleContent: Boolean,
     canShowBadge: Boolean?,
     importance: Int?,
@@ -44,7 +43,7 @@ internal fun isBadgeNotificationEligible(
 ): Boolean {
     if (ongoing || foregroundService || noClear) return false
     if (category in NON_BADGE_CATEGORIES) return false
-    if (hasMediaSession || hasProgress || badgeIconNone || !hasVisibleContent) return false
+    if (hasMediaSession || hasProgress || !hasVisibleContent) return false
     if (canShowBadge == false) return false
     if (importance != null && importance <= 1) return false
     if (suspended) return false

@@ -98,5 +98,10 @@
     "ru": "Убрана лишняя озвучка «Кнопка» и «Ярлык» / «Веб-ярлык» на значках приложений, папок и закреплённых ярлыков. Исправлены фантомные счётчики уведомлений (например, на приложении «Безопасность» Xiaomi/HyperOS) с помощью фильтрации по RankingMap, флагам и видимому содержимому уведомлений. Уточнена подсказка на экране резервного копирования о переподключении закреплённых ярлыков.",
     "en": "Removed extra “Button”, “Shortcut”, and “Web shortcut” announcements from app, folder, and pinned shortcut tiles. Fixed phantom notification badges (such as on Xiaomi/HyperOS Security) by filtering with RankingMap, notification flags, and visible content. Updated the backup hint to mention reconnecting pinned shortcuts.",
     "tg": "Эълонҳои зиёдатии «Тугма», «Миёнабур» ва «Миёнбури веб» аз нишонаҳои барномаҳо, ҷузвдонҳо ва миёнабурҳои собитшуда бардошта шуданд. Шумораҳои хаёлии огоҳиҳо (масалан, дар барномаи «Амният»-и Xiaomi/HyperOS) тавассути филтркунӣ аз рӯйи RankingMap, парчамҳо ва матни намоёни огоҳиҳо ислоҳ шуданд. Эзоҳи нусхаи эҳтиётӣ барои дубора пайваст кардани миёнабурҳои собитшуда дақиқтар гардид."
+  },
+  "1.0.20": {
+    "ru": "Возвращён показ счётчиков уведомлений для обычных приложений (например, TJ Gram и WhatsApp): убрана ошибочная фильтрация по BADGE_ICON_NONE при сохранении фильтрации фантомных системных уведомлений. Убрана лишняя озвучка «Виджет в док-баре» у виджетов в док-баре.",
+    "en": "Restored notification badges for regular apps (such as TJ Gram and WhatsApp) by removing the erroneous BADGE_ICON_NONE check while keeping phantom system notification filtering. Removed the extra “Dock widget” announcement from widgets placed in the dock.",
+    "tg": "Намоиши шумораҳои огоҳиҳо барои барномаҳои одӣ (масалан, TJ Gram ва WhatsApp) барқарор карда шуд: санҷиши нодурусти BADGE_ICON_NONE бардошта шуд, вале филтркунии огоҳиҳои хаёлии системавӣ нигоҳ дошта шуд. Эълони зиёдатии «Виҷет дар лавҳа» аз виҷетҳои лавҳаи поён бардошта шуд."
   }
 }

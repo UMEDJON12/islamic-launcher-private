@@ -47,7 +47,6 @@ class NotificationCountsTest {
         category: String? = null,
         hasMediaSession: Boolean = false,
         hasProgress: Boolean = false,
-        badgeIconNone: Boolean = false,
         hasVisibleContent: Boolean = true,
         canShowBadge: Boolean? = true,
         importance: Int? = 3,
@@ -59,7 +58,6 @@ class NotificationCountsTest {
         category = category,
         hasMediaSession = hasMediaSession,
         hasProgress = hasProgress,
-        badgeIconNone = badgeIconNone,
         hasVisibleContent = hasVisibleContent,
         canShowBadge = canShowBadge,
         importance = importance,
@@ -81,7 +79,6 @@ class NotificationCountsTest {
         assertFalse(badgeEligible(ongoing = true))
         assertFalse(badgeEligible(foregroundService = true))
         assertFalse(badgeEligible(noClear = true))
-        assertFalse(badgeEligible(badgeIconNone = true))
         assertFalse(badgeEligible(suspended = true))
         assertFalse(badgeEligible(hasMediaSession = true))
         assertFalse(badgeEligible(hasProgress = true))

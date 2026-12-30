@@ -5132,7 +5132,7 @@ class HomeActivity : BaseActivity() {
         } else {
             (info?.minHeight ?: 0) + widget.paddingTop + widget.paddingBottom
         }
-        val widgetDescription = if (inDock) "$label, " + tr("Dock widget", "Виджет в док-баре", "Виҷет дар лавҳа") else label
+        val widgetDescription = label
         return WidgetFrame().apply {
             minimumHeight = minHeightPx
             addView(widget, FrameLayout.LayoutParams(-1,-1))
