@@ -27,6 +27,30 @@ internal fun notificationTotal(messages: Int, number: Int, lines: Int, summary: 
     else -> 1 to "single"
 }
 
+private val NON_BADGE_CATEGORIES = setOf("transport", "progress", "service", "sys")
+
+internal fun isBadgeNotificationEligible(
+    ongoing: Boolean,
+    foregroundService: Boolean,
+    noClear: Boolean,
+    category: String?,
+    hasMediaSession: Boolean,
+    hasProgress: Boolean,
+    badgeIconNone: Boolean,
+    hasVisibleContent: Boolean,
+    canShowBadge: Boolean?,
+    importance: Int?,
+    suspended: Boolean
+): Boolean {
+    if (ongoing || foregroundService || noClear) return false
+    if (category in NON_BADGE_CATEGORIES) return false
+    if (hasMediaSession || hasProgress || badgeIconNone || !hasVisibleContent) return false
+    if (canShowBadge == false) return false
+    if (importance != null && importance <= 1) return false
+    if (suspended) return false
+    return true
+}
+
 internal fun russianPlural(value: Int): Int = when {
     value % 100 in 11..14 -> 2
     value % 10 == 1 -> 0

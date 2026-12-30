@@ -1022,7 +1022,7 @@ class SettingsActivity : BaseActivity() {
     private fun backup(body: LinearLayout) = with(body) {
         settingRow(tr("Named layout profiles","Именованные профили разметки","Профилҳои номдори тарҳ"),
             tr("Save several layouts on this phone and switch between them.", "Храните на телефоне несколько разметок и переключайтесь между ними.", "Дар телефон чанд тарҳро нигоҳ доред ва байни онҳо гузаред.")) { route("layoutProfiles") }
-        note(tr("JSON up to 16 MiB. Transfer custom icons and fonts separately and reconnect widgets.", "JSON до 16 МБ. Перенесите свои значки и шрифт отдельно и подключите виджеты заново.", "JSON то 16 МБ. Нишонаҳо ва ҳуруфро алоҳида гузаронед ва виҷетҳоро дубора пайваст кунед."))
+        note(tr("JSON up to 16 MiB. Transfer custom icons and fonts separately, and reconnect widgets and pinned shortcuts.", "JSON до 16 МБ. Перенесите свои значки и шрифт отдельно, а виджеты и закреплённые ярлыки подключите заново.", "JSON то 16 МБ. Нишонаҳо ва ҳуруфро алоҳида гузаронед, виҷетҳо ва миёнабурҳои собитшударо дубора илова кунед."))
         if (recovery.isFile) settingRow(tr("Undo last import", "Вернуть профиль до импорта", "Барқарории профили пеш аз воридот"),
             tr("Restores the copy saved before the last import.", "Восстанавливает копию, сохранённую перед последним импортом.", "Нусхаи пеш аз воридоти охиринро барқарор мекунад.")) {
             profileTask({ JSONObject(recovery.readText()) }, ::restoreProfile)

@@ -93,5 +93,10 @@
     "ru": "Сокращена озвучка пустых ячеек с включённой блокировкой экрана двойным нажатием: вместо координат страницы, строки и столбца теперь произносится «пусто. Нажмите дважды, чтобы выключить экран».",
     "en": "Shortened the announcement for empty cells when double-tap to lock is enabled: instead of reading page, row and column coordinates, it now says “Empty. Double-tap to turn off the screen”.",
     "tg": "Эълони хонаҳои холӣ ҳангоми фаъол будани қулфи экран бо ду ламс кӯтоҳ шуд: ба ҷойи рақами саҳифа, сатр ва сутун акнун «холӣ. Барои хомӯш кардани экран ду бор ламс кунед» хонда мешавад."
+  },
+  "1.0.19": {
+    "ru": "Убрана лишняя озвучка «Кнопка» и «Ярлык» / «Веб-ярлык» на значках приложений, папок и закреплённых ярлыков. Исправлены фантомные счётчики уведомлений (например, на приложении «Безопасность» Xiaomi/HyperOS) с помощью фильтрации по RankingMap, флагам и видимому содержимому уведомлений. Уточнена подсказка на экране резервного копирования о переподключении закреплённых ярлыков.",
+    "en": "Removed extra “Button”, “Shortcut”, and “Web shortcut” announcements from app, folder, and pinned shortcut tiles. Fixed phantom notification badges (such as on Xiaomi/HyperOS Security) by filtering with RankingMap, notification flags, and visible content. Updated the backup hint to mention reconnecting pinned shortcuts.",
+    "tg": "Эълонҳои зиёдатии «Тугма», «Миёнабур» ва «Миёнбури веб» аз нишонаҳои барномаҳо, ҷузвдонҳо ва миёнабурҳои собитшуда бардошта шуданд. Шумораҳои хаёлии огоҳиҳо (масалан, дар барномаи «Амният»-и Xiaomi/HyperOS) тавассути филтркунӣ аз рӯйи RankingMap, парчамҳо ва матни намоёни огоҳиҳо ислоҳ шуданд. Эзоҳи нусхаи эҳтиётӣ барои дубора пайваст кардани миёнабурҳои собитшуда дақиқтар гардид."
   }
 }

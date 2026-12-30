@@ -130,6 +130,9 @@ class LauncherNotifications : NotificationListenerService() {
         Diagnostics.event("Notifications", "removed", detail = sbn?.packageName)
         update()
     }
+    override fun onNotificationRankingUpdate(rankingMap: RankingMap?) {
+        update()
+    }
     override fun onListenerDisconnected() {
         if (listener !== this) return
         clearListener()
@@ -147,14 +150,32 @@ class LauncherNotifications : NotificationListenerService() {
     }
 
     @Suppress("DEPRECATION")
-    private fun eligible(item: StatusBarNotification): Boolean {
+    private fun eligible(item: StatusBarNotification, rankingMap: RankingMap?, ranking: Ranking = Ranking()): Boolean {
         val n = item.notification
         val extras = n.extras ?: android.os.Bundle.EMPTY
-        return !item.isOngoing && n.flags and Notification.FLAG_FOREGROUND_SERVICE == 0 &&
-            n.category != Notification.CATEGORY_TRANSPORT && n.category != Notification.CATEGORY_PROGRESS &&
-            extras.getParcelable<android.os.Parcelable>(Notification.EXTRA_MEDIA_SESSION) == null &&
-            extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0) == 0 &&
-            !extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)
+        val hasRanking = rankingMap?.getRanking(item.key, ranking) == true
+        val canShowBadge = if (hasRanking) ranking.canShowBadge() else null
+        val importance = if (hasRanking) ranking.importance else null
+        val suspended = hasRanking && Build.VERSION.SDK_INT >= 28 && ranking.isSuspended
+        val hasVisibleContent = !extras.getCharSequence(Notification.EXTRA_TITLE).isNullOrBlank() ||
+            !extras.getCharSequence(Notification.EXTRA_TEXT).isNullOrBlank() ||
+            !extras.getCharSequence(Notification.EXTRA_BIG_TEXT).isNullOrBlank() ||
+            extras.getParcelableArray(Notification.EXTRA_MESSAGES)?.isNotEmpty() == true ||
+            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.isNotEmpty() == true
+        return isBadgeNotificationEligible(
+            ongoing = item.isOngoing,
+            foregroundService = n.flags and Notification.FLAG_FOREGROUND_SERVICE != 0,
+            noClear = n.flags and Notification.FLAG_NO_CLEAR != 0,
+            category = n.category,
+            hasMediaSession = extras.getParcelable<android.os.Parcelable>(Notification.EXTRA_MEDIA_SESSION) != null,
+            hasProgress = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0) != 0 ||
+                extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE),
+            badgeIconNone = n.badgeIconType == Notification.BADGE_ICON_NONE,
+            hasVisibleContent = hasVisibleContent,
+            canShowBadge = canShowBadge,
+            importance = importance,
+            suspended = suspended
+        )
     }
 
     @Suppress("DEPRECATION")
@@ -193,9 +214,11 @@ class LauncherNotifications : NotificationListenerService() {
         if (listener !== this) return
         val active = runCatching { activeNotifications.orEmpty().toList() }
             .onFailure { Diagnostics.failure("Notifications", it) }.getOrDefault(emptyList())
+        val rankingMap = runCatching { currentRanking }.getOrNull()
+        val ranking = Ranking()
         val dialer = runCatching { getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage }.getOrNull()
         val next = active.filter { item ->
-            item.key != dismissedKey && runCatching { eligible(item) }
+            item.key != dismissedKey && runCatching { eligible(item, rankingMap, ranking) }
                 .onFailure { err -> Diagnostics.failure("Notifications", err) }.getOrDefault(false)
         }
             .groupBy { it.packageName to it.user }

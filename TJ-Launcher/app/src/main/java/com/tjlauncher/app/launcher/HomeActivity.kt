@@ -1883,7 +1883,6 @@ class HomeActivity : BaseActivity() {
             return super.performClick()
         }
         init { orientation = VERTICAL }
-        override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             if (childCount > 0 && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
                 val space = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(1)
@@ -3050,13 +3049,7 @@ class HomeActivity : BaseActivity() {
         preview: Boolean = false): View {
         val label = appName(key)
         val source = DrawerDrag(key, item?.optString("id"), member)
-        val web = key.startsWith("web:") && importedTargets.containsKey(key)
-        val externalShortcut = (key.startsWith("pin:") || key.startsWith("legacy:")) && importedTargets.containsKey(key)
-        val description = when {
-            web -> label + ", " + tr("Web shortcut", "Веб-ярлык", "Миёнбури веб")
-            externalShortcut -> label + ", " + tr("Shortcut", "Ярлык", "Миёнабур")
-            else -> label
-        }
+        val description = label
         val view = TileColumn().apply {
             gravity = Gravity.CENTER
             isFocusable = !preview
@@ -3116,11 +3109,7 @@ class HomeActivity : BaseActivity() {
         view.refreshLabel = {
             val name = appName(key)
             val target = badgeTargets[view]
-            target?.label = when {
-                web -> name + ", " + tr("Web shortcut","Веб-ярлык","Миёнбури веб")
-                externalShortcut -> name + ", " + tr("Shortcut","Ярлык","Миёнабур")
-                else -> name
-            }
+            target?.label = name
             refreshBadge(view)
             (view.getChildAt(1) as? TextView)?.let { title ->
                 title.text = name
