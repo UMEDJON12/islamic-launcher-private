@@ -52,8 +52,10 @@ internal class FolderGrid(val last: Int, val width: Int, val rowHeight: Int) {
     fun position(member: Int, slot: Int) = if (member < slot) member else member + 1
 
     fun panelHeight(available: Int, header: Int, margin: Int): Int {
-        val padding = minOf(margin, (available - header).coerceAtLeast(0) / 4)
-        return minOf(header + minOf(height, rowHeight * 4), available - 2 * padding).coerceAtLeast(header + 1)
+        val limit = available.coerceAtLeast(0)
+        val visibleHeader = minOf(header, limit)
+        val padding = minOf(margin, (limit - visibleHeader) / 4)
+        return minOf(visibleHeader + minOf(height, rowHeight * 4), limit - 2 * padding)
     }
 
     // Keep an extra row on each side and allow for the moving insertion slot.
@@ -137,18 +139,19 @@ internal class FolderDropPanel(
         panel.elevation = dp(12).toFloat()
         panel.clipToOutline = true
         panel.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        val panelHeader = minOf(header, height)
         panel.addView(text(drop.title, 23f, true).apply {
             setTextColor(Color.WHITE)
             setPadding(dp(18), 0, dp(18), 0)
             gravity = Gravity.CENTER_VERTICAL
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(-1, header))
+        }, LinearLayout.LayoutParams(-1, panelHeader))
         slot.background = card(0x27ffffff, 16).apply {
             setStroke(dp(2), 0xbfffffff.toInt(), dp(6).toFloat(), dp(4).toFloat())
         }
         viewport.addView(slot, FrameLayout.LayoutParams(maxOf(1, grid.cellWidth - 2 * inset), rowHeight - 2 * inset))
-        panel.addView(viewport, LinearLayout.LayoutParams(-1, height - header))
+        panel.addView(viewport, LinearLayout.LayoutParams(-1, height - panelHeader))
         host.addView(panel, FrameLayout.LayoutParams(width, height, Gravity.TOP or Gravity.LEFT).apply {
             leftMargin = left
             topMargin = top

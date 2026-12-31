@@ -29,6 +29,12 @@ class FolderGridTest {
         }
     }
 
+    @Test fun panelNeverExceedsAShortAvailableWindow() {
+        val grid = FolderGrid(2, 360, 100)
+        assertEquals(48, grid.panelHeight(48, 56, 72))
+        assertEquals(0, grid.panelHeight(0, 56, 72))
+    }
+
     @Test fun visibleRowsAdvanceEvenWhenTheSlotDoesNotChange() {
         val grid = FolderGrid(32, 360, 100)
         val before = grid.visibleMembers(0, 400)
